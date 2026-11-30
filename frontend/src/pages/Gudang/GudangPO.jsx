@@ -893,7 +893,7 @@ export default function GudangPO({ heroActionsTarget = null }) {
                                                         <input
                                                             type="number"
                                                             min="0"
-                                                            step="100"
+                                                            step="any"
                                                             value={item.harga_kemasan}
                                                             onChange={(e) => handleItemChange(idx, 'harga_kemasan', e.target.value)}
                                                             className="gdg-inline-input gdg-num-cell"
