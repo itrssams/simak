@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import api from '../../api/axiosConfig';
 import { useToast } from '../../context/ToastContext';
@@ -6,6 +6,8 @@ import {
   Calendar,
   ChevronLeft,
   ChevronRight,
+  ChevronDown,
+  Check,
   Download,
   Copy,
   RefreshCw,
@@ -20,7 +22,8 @@ import {
   HelpCircle,
   Moon,
   Sun,
-  FileSpreadsheet
+  FileSpreadsheet,
+  Upload
 } from 'lucide-react';
 import './RosterDinasGrid.css';
 import SdmPagination from './SdmPagination';
@@ -47,6 +50,65 @@ const JENIS_KOREKSI_OPTIONS = [
   { value: 'cuti', label: 'Cuti (CT / CM / CL / Cap)' },
 ];
 
+const SHIFT_DEFAULT_COLORS = {
+  P: '#10b981',
+  P1: '#3b82f6',
+  P2: '#06b6d4',
+  PR: '#14b8a6',
+  PB: '#14b8a6',
+  PS: '#65a30d',
+  S: '#d97706',
+  SM: '#ea580c',
+  M: '#7c3aed',
+  L: '#475569',
+  CT: '#ec4899',
+  SA: '#dc2626',
+  I: '#f43f5e',
+  IP: '#e11d48',
+  IS: '#e11d48',
+  IM: '#e11d48',
+  ST: '#6366f1',
+};
+
+function getShiftColor(shift) {
+  if (!shift) return '#3b82f6';
+  const raw = (shift.warna || '').trim();
+  if (raw) return raw;
+  const kode = String(shift.kode || '').trim().toUpperCase();
+  if (SHIFT_DEFAULT_COLORS[kode]) return SHIFT_DEFAULT_COLORS[kode];
+  return shift.is_libur ? '#475569' : '#3b82f6';
+}
+
+function resolveMatrixCell(rawCell, shiftsMeta) {
+  if (!rawCell) return null;
+  if (rawCell.shift_id !== undefined) return rawCell;
+  if (rawCell.s === undefined) return null;
+  const meta = shiftsMeta?.[String(rawCell.s)];
+  if (!meta) return null;
+  const masterMeta = rawCell.m ? shiftsMeta?.[String(rawCell.m)] : null;
+  return {
+    id: rawCell.id,
+    shift_id: meta.id,
+    kode: meta.kode,
+    nama: meta.nama,
+    warna: meta.warna,
+    is_overnight: meta.is_overnight,
+    is_libur: meta.is_libur,
+    jam_masuk: meta.jam_masuk,
+    jam_pulang: meta.jam_pulang,
+    batas_tepat_waktu: meta.batas_tepat_waktu,
+    catatan: rawCell.c || '',
+    sumber: rawCell.k ? 'koreksi' : 'master',
+    shift_master_id: masterMeta ? masterMeta.id : null,
+    shift_master_kode: masterMeta ? masterMeta.kode : null,
+    shift_master_nama: masterMeta ? masterMeta.nama : null,
+    koreksi_id: rawCell.kid || null,
+    jenis_koreksi: rawCell.jk || null,
+    jenis_koreksi_label: rawCell.jkl || null,
+    alasan: rawCell.al || '',
+  };
+}
+
 function getKelompokPegawai(pegawai) {
   if (!pegawai) return 'UMUM';
   if (pegawai.kelompok) return pegawai.kelompok;
@@ -68,8 +130,40 @@ export default function RosterDinasGrid({ hasSdmAccess = true, activeShifts = []
   // Filters & Search
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedUnit, setSelectedUnit] = useState('');
+  const [unitDropdownOpen, setUnitDropdownOpen] = useState(false);
+  const [unitSearchQuery, setUnitSearchQuery] = useState('');
+  const unitDropdownRef = useRef(null);
+  const unitSearchInputRef = useRef(null);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(15);
+
+  useEffect(() => {
+    if (!unitDropdownOpen) return undefined;
+    const handleOutside = (e) => {
+      if (unitDropdownRef.current && !unitDropdownRef.current.contains(e.target)) {
+        setUnitDropdownOpen(false);
+        setUnitSearchQuery('');
+      }
+    };
+    const handleEsc = (e) => {
+      if (e.key === 'Escape') {
+        setUnitDropdownOpen(false);
+        setUnitSearchQuery('');
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('keydown', handleEsc);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('keydown', handleEsc);
+    };
+  }, [unitDropdownOpen]);
+
+  useEffect(() => {
+    if (unitDropdownOpen) {
+      setTimeout(() => unitSearchInputRef.current?.focus(), 0);
+    }
+  }, [unitDropdownOpen]);
 
   useEffect(() => { setPage(1); }, [bulan, tahun, selectedUnit, searchQuery, viewMode]);
 
@@ -98,6 +192,15 @@ export default function RosterDinasGrid({ hasSdmAccess = true, activeShifts = []
   });
   const [copyingMonth, setCopyingMonth] = useState(false);
 
+  // Import Excel Master Modal State
+  const [isImportModalOpen, setIsImportModalOpen] = useState(false);
+  const [importFile, setImportFile] = useState(null);
+  const [importOverwrite, setImportOverwrite] = useState(true);
+  const [importPreview, setImportPreview] = useState(null);
+  const [importLoadingPreview, setImportLoadingPreview] = useState(false);
+  const [importingExcel, setImportingExcel] = useState(false);
+  const [importError, setImportError] = useState('');
+
   // Master Shifts Lookup
   const [masterShifts, setMasterShifts] = useState(activeShifts || []);
 
@@ -115,7 +218,7 @@ export default function RosterDinasGrid({ hasSdmAccess = true, activeShifts = []
     }
   }, [activeShifts]);
 
-  // Fetch Monthly Matrix Data
+  // Fetch Monthly Matrix Data (sekali per bulan/tahun/mode; filter unit & search berjalan instan di client)
   const fetchMatrix = useCallback(async () => {
     setLoading(true);
     try {
@@ -123,9 +226,8 @@ export default function RosterDinasGrid({ hasSdmAccess = true, activeShifts = []
         bulan,
         tahun,
         mode: viewMode,
+        compact: '1',
       };
-      if (selectedUnit) params.unit = selectedUnit;
-      if (searchQuery) params.search = searchQuery;
 
       const res = await api.get('/sdm/roster/matrix/', { params });
       setMatrixData(res.data);
@@ -135,7 +237,7 @@ export default function RosterDinasGrid({ hasSdmAccess = true, activeShifts = []
     } finally {
       setLoading(false);
     }
-  }, [bulan, tahun, viewMode, selectedUnit, searchQuery, showToast]);
+  }, [bulan, tahun, viewMode, showToast]);
 
   useEffect(() => {
     fetchMatrix();
@@ -160,22 +262,63 @@ export default function RosterDinasGrid({ hasSdmAccess = true, activeShifts = []
     }
   };
 
-  // Distinct units from matrix data for filtering
-  const distinctUnits = useMemo(() => {
-    if (!matrixData?.pegawai_rows) return [];
-    const units = new Set();
-    matrixData.pegawai_rows.forEach(p => {
-      if (p.unit_kerja && p.unit_kerja !== '-') {
-        units.add(p.unit_kerja);
+  const shiftsMetaMap = useMemo(() => matrixData?.shifts_meta || {}, [matrixData]);
+
+  // Distinct units (dedup case-insensitive seperti KEBIDANAN / Kebidanan) + jumlah staf per unit
+  const { distinctUnits, unitCountsMap } = useMemo(() => {
+    const labelByKey = new Map();
+    const counts = new Map();
+    (matrixData?.pegawai_rows || []).forEach(p => {
+      const raw = String(p.unit_kerja || '').trim();
+      if (!raw || raw === '-') return;
+      const key = raw.toLowerCase();
+      counts.set(key, (counts.get(key) || 0) + 1);
+      if (!labelByKey.has(key)) {
+        labelByKey.set(key, raw);
+      } else {
+        // Prefer Title/Mixed case over ALL CAPS when both exist
+        const prev = labelByKey.get(key);
+        if (prev === prev.toUpperCase() && raw !== raw.toUpperCase()) {
+          labelByKey.set(key, raw);
+        }
       }
     });
-    return Array.from(units).sort();
+    const sorted = Array.from(labelByKey.values()).sort((a, b) =>
+      a.localeCompare(b, 'id', { sensitivity: 'base' })
+    );
+    return { distinctUnits: sorted, unitCountsMap: counts };
   }, [matrixData]);
+
+  const filteredUnitOptions = useMemo(() => {
+    const q = unitSearchQuery.trim().toLowerCase();
+    if (!q) return distinctUnits;
+    return distinctUnits.filter(u => u.toLowerCase().includes(q));
+  }, [distinctUnits, unitSearchQuery]);
+
+  // Client-side exact unit filter & instant search (0ms, tanpa re-fetch API)
+  const filteredPegawaiRows = useMemo(() => {
+    const rows = matrixData?.pegawai_rows || [];
+    const unitNeedle = selectedUnit.trim().toLowerCase();
+    const qNeedle = searchQuery.trim().toLowerCase();
+    if (!unitNeedle && !qNeedle) return rows;
+
+    return rows.filter(p => {
+      if (unitNeedle) {
+        const pUnit = String(p.unit_kerja || '').trim().toLowerCase();
+        if (pUnit !== unitNeedle) return false;
+      }
+      if (qNeedle) {
+        const hay = `${p.nama || ''} ${p.pin || ''} ${p.unit_kerja || ''} ${p.jabatan || ''}`.toLowerCase();
+        if (!hay.includes(qNeedle)) return false;
+      }
+      return true;
+    });
+  }, [matrixData, selectedUnit, searchQuery]);
 
   // Handle Cell Click to Open Shift Picker
   const handleCellClick = (pegawai, dayMeta) => {
     if (!hasSdmAccess) return;
-    const currentShift = pegawai.shifts[String(dayMeta.day)];
+    const currentShift = resolveMatrixCell(pegawai.shifts[String(dayMeta.day)], shiftsMetaMap);
     setSelectedCell({
       pegawai,
       day: dayMeta.day,
@@ -276,6 +419,80 @@ export default function RosterDinasGrid({ hasSdmAccess = true, activeShifts = []
     window.open(downloadUrl, '_blank');
   };
 
+  // Run dry-run preview for Excel MASTER sheet
+  const runImportDryRun = async (file, overwriteVal) => {
+    if (!file) return;
+    setImportLoadingPreview(true);
+    setImportError('');
+    setImportPreview(null);
+    try {
+      const fd = new FormData();
+      fd.append('file', file);
+      fd.append('dry_run', 'true');
+      fd.append('overwrite', String(overwriteVal));
+      const res = await api.post('/sdm/roster/import_master_excel/', fd, {
+        headers: { 'Content-Type': 'multipart/form-data' },
+      });
+      setImportPreview(res.data);
+    } catch (err) {
+      setImportError(err.response?.data?.detail || 'Gagal membaca sheet MASTER dari file Excel.');
+    } finally {
+      setImportLoadingPreview(false);
+    }
+  };
+
+  const handleOpenImportModal = () => {
+    setImportFile(null);
+    setImportOverwrite(true);
+    setImportPreview(null);
+    setImportError('');
+    setIsImportModalOpen(true);
+  };
+
+  const handleImportFileChange = (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setImportFile(file);
+    runImportDryRun(file, importOverwrite);
+  };
+
+  const handleToggleImportOverwrite = (e) => {
+    const nextVal = e.target.checked;
+    setImportOverwrite(nextVal);
+    if (importFile) {
+      runImportDryRun(importFile, nextVal);
+    }
+  };
+
+  const handleImportSubmit = async (e) => {
+    e.preventDefault();
+    if (!importFile) {
+      showToast('Pilih file Excel (.xlsm / .xlsx) terlebih dahulu.', 'warning');
+      return;
+    }
+    setImportingExcel(true);
+    setImportError('');
+    try {
+      const fd = new FormData();
+      fd.append('file', importFile);
+      fd.append('dry_run', 'false');
+      fd.append('overwrite', String(importOverwrite));
+      const res = await api.post('/sdm/roster/import_master_excel/', fd, {
+        headers: { 'Content-Type': 'multipart/form-data' },
+      });
+      showToast(res.data.detail || 'Jadwal Master berhasil diimpor dari Excel!', 'success');
+      if (res.data.bulan) setBulan(res.data.bulan);
+      if (res.data.tahun) setTahun(res.data.tahun);
+      setViewMode('master');
+      setIsImportModalOpen(false);
+      setRefreshKey(prev => prev + 1);
+    } catch (err) {
+      setImportError(err.response?.data?.detail || 'Gagal mengimpor Jadwal Master dari Excel.');
+    } finally {
+      setImportingExcel(false);
+    }
+  };
+
   // Shifts filtered for the selected employee's kelompok in the modal
   const modalFilteredShifts = useMemo(() => {
     if (!selectedCell?.pegawai) return masterShifts;
@@ -288,14 +505,17 @@ export default function RosterDinasGrid({ hasSdmAccess = true, activeShifts = []
     return masterShifts.filter(s => s.kelompok === legendKelompok);
   }, [masterShifts, legendKelompok]);
 
-  // Compact shift code legend in toolbar center (P Pagi, S Siang, M Malam, L Libur, C Cuti)
+  // Compact shift code legend in toolbar center
   const toolbarLegendItems = useMemo(() => {
     const coreDefs = [
       { kode: 'P', label: 'Pagi', fallbackColor: '#10b981' },
-      { kode: 'S', label: 'Siang', fallbackColor: '#f59e0b' },
-      { kode: 'M', label: 'Malam', fallbackColor: '#635bff' },
-      { kode: 'L', label: 'Libur', fallbackColor: '#94a3b8' },
-      { kode: 'C', label: 'Cuti', fallbackColor: '#0ea5e9' },
+      { kode: 'P1', label: 'Non-Shift', fallbackColor: '#3b82f6' },
+      { kode: 'P2', label: 'Sabtu', fallbackColor: '#06b6d4' },
+      { kode: 'S', label: 'Siang', fallbackColor: '#d97706' },
+      { kode: 'M', label: 'Malam', fallbackColor: '#7c3aed' },
+      { kode: 'L', label: 'Libur', fallbackColor: '#475569' },
+      { kode: 'CT', label: 'Cuti', fallbackColor: '#ec4899' },
+      { kode: 'I', label: 'Izin', fallbackColor: '#f43f5e' },
     ];
     return coreDefs.map((def) => {
       const found =
@@ -309,7 +529,7 @@ export default function RosterDinasGrid({ hasSdmAccess = true, activeShifts = []
       return {
         kode: def.kode,
         label: def.label,
-        color: found?.warna || def.fallbackColor,
+        color: found ? getShiftColor(found) : def.fallbackColor,
         title: timeHint,
       };
     });
@@ -378,19 +598,114 @@ export default function RosterDinasGrid({ hasSdmAccess = true, activeShifts = []
             </button>
           )}
 
-          {/* Unit Filter */}
-          <div className="filter-input roster-filter-box">
-            <Building2 size={14} />
-            <select
-              value={selectedUnit}
-              onChange={(e) => setSelectedUnit(e.target.value)}
-              className="roster-filter-select"
+          {/* Unit Filter (Custom Sleek Dropdown) */}
+          <div className="roster-unit-dropdown" ref={unitDropdownRef}>
+            <button
+              type="button"
+              className={`roster-unit-trigger ${unitDropdownOpen ? 'is-open' : ''} ${selectedUnit ? 'has-value' : ''}`}
+              onClick={() => setUnitDropdownOpen(prev => !prev)}
+              aria-expanded={unitDropdownOpen}
+              aria-haspopup="listbox"
+              title={selectedUnit || 'Semua Unit Kerja RS'}
             >
-              <option value="">Semua Unit Kerja RS</option>
-              {distinctUnits.map(unit => (
-                <option key={unit} value={unit}>{unit}</option>
-              ))}
-            </select>
+              <Building2 size={14} className="roster-unit-trigger-icon" />
+              <span className="roster-unit-trigger-label">
+                {selectedUnit || 'Semua Unit Kerja'}
+              </span>
+              {selectedUnit ? (
+                <span
+                  role="button"
+                  tabIndex={-1}
+                  className="roster-unit-clear"
+                  title="Tampilkan semua unit"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setSelectedUnit('');
+                  }}
+                >
+                  <X size={13} />
+                </span>
+              ) : (
+                <ChevronDown size={14} className={`roster-unit-chevron ${unitDropdownOpen ? 'is-open' : ''}`} />
+              )}
+            </button>
+
+            {unitDropdownOpen && (
+              <div className="roster-unit-menu" role="listbox">
+                <div className="roster-unit-search-wrap">
+                  <Search size={13} className="roster-unit-search-icon" />
+                  <input
+                    ref={unitSearchInputRef}
+                    type="text"
+                    className="roster-unit-search-input"
+                    placeholder="Cari unit kerja..."
+                    value={unitSearchQuery}
+                    onChange={(e) => setUnitSearchQuery(e.target.value)}
+                  />
+                  {unitSearchQuery && (
+                    <button
+                      type="button"
+                      className="roster-search-clear"
+                      onClick={() => setUnitSearchQuery('')}
+                      title="Bersihkan"
+                    >
+                      <X size={12} />
+                    </button>
+                  )}
+                </div>
+
+                <div className="roster-unit-list">
+                  {!unitSearchQuery.trim() && (
+                    <button
+                      type="button"
+                      role="option"
+                      aria-selected={!selectedUnit}
+                      className={`roster-unit-option ${!selectedUnit ? 'is-selected' : ''}`}
+                      onClick={() => {
+                        setSelectedUnit('');
+                        setUnitDropdownOpen(false);
+                        setUnitSearchQuery('');
+                      }}
+                    >
+                      <span className="roster-unit-option-name">Semua Unit Kerja RS</span>
+                      <span className="roster-unit-option-right">
+                        <span className="roster-unit-count">{matrixData?.pegawai_rows?.length || 0}</span>
+                        {!selectedUnit && <Check size={13} className="roster-unit-check" />}
+                      </span>
+                    </button>
+                  )}
+
+                  {filteredUnitOptions.length === 0 ? (
+                    <div className="roster-unit-empty">Unit tidak ditemukan</div>
+                  ) : (
+                    filteredUnitOptions.map(unit => {
+                      const isSel = selectedUnit.trim().toLowerCase() === unit.trim().toLowerCase();
+                      const count = unitCountsMap.get(unit.toLowerCase()) || 0;
+                      return (
+                        <button
+                          key={unit}
+                          type="button"
+                          role="option"
+                          aria-selected={isSel}
+                          className={`roster-unit-option ${isSel ? 'is-selected' : ''}`}
+                          onClick={() => {
+                            setSelectedUnit(unit);
+                            setUnitDropdownOpen(false);
+                            setUnitSearchQuery('');
+                          }}
+                        >
+                          <span className="roster-unit-option-name" title={unit}>{unit}</span>
+                          <span className="roster-unit-option-right">
+                            <span className="roster-unit-count">{count}</span>
+                            {isSel && <Check size={13} className="roster-unit-check" />}
+                          </span>
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Search Input */}
@@ -438,6 +753,18 @@ export default function RosterDinasGrid({ hasSdmAccess = true, activeShifts = []
             <button
               type="button"
               className="btn-secondary-sdm"
+              onClick={handleOpenImportModal}
+              title="Import Jadwal Master dari sheet MASTER file Excel (.xlsm / .xlsx)"
+            >
+              <Upload size={14} style={{ marginRight: '6px' }} />
+              Import Excel
+            </button>
+          )}
+
+          {hasSdmAccess && (
+            <button
+              type="button"
+              className="btn-secondary-sdm"
               onClick={() => setIsCopyModalOpen(true)}
               title="Salin Jadwal Master dari bulan lain"
             >
@@ -476,13 +803,33 @@ export default function RosterDinasGrid({ hasSdmAccess = true, activeShifts = []
             <RefreshCw size={28} className="spin" style={{ margin: '0 auto 12px auto', display: 'block' }} />
             <p style={{ fontWeight: '600' }}>Memuat jadwal dinas bulanan...</p>
           </div>
-        ) : !matrixData || matrixData.pegawai_rows?.length === 0 ? (
+        ) : !matrixData || filteredPegawaiRows.length === 0 ? (
           <div style={{ padding: '50px 20px', textAlign: 'center', color: '#64748b' }}>
             <AlertCircle size={32} style={{ margin: '0 auto 10px auto', display: 'block', color: '#94a3b8' }} />
-            <p style={{ fontWeight: '600', fontSize: '14px' }}>Belum ada jadwal dinas pada periode ini.</p>
-            <p style={{ fontSize: '12px', marginTop: '4px' }}>
-              Klik tombol "Salin Master Bulan Lalu" untuk menduplikasi jadwal master secara otomatis.
+            <p style={{ fontWeight: '600', fontSize: '14px' }}>
+              {(matrixData?.pegawai_rows?.length || 0) > 0
+                ? 'Tidak ada staf yang sesuai dengan filter unit / pencarian.'
+                : 'Belum ada jadwal dinas pada periode ini.'}
             </p>
+            {(matrixData?.pegawai_rows?.length || 0) === 0 && (
+              <>
+                <p style={{ fontSize: '12px', marginTop: '4px' }}>
+                  Import jadwal dari sheet <strong>MASTER</strong> Excel SDM atau klik "Salin Master" untuk menduplikasi dari bulan lain.
+                </p>
+                {hasSdmAccess && (
+                  <div style={{ marginTop: '12px', display: 'inline-flex', gap: '8px' }}>
+                    <button
+                      type="button"
+                      className="btn-primary-sdm"
+                      onClick={handleOpenImportModal}
+                    >
+                      <Upload size={14} style={{ marginRight: '6px' }} />
+                      Import Excel Master
+                    </button>
+                  </div>
+                )}
+              </>
+            )}
           </div>
         ) : (
           <table className="roster-table">
@@ -508,7 +855,7 @@ export default function RosterDinasGrid({ hasSdmAccess = true, activeShifts = []
               </tr>
             </thead>
             <tbody>
-              {(pageSize === 'all' ? matrixData.pegawai_rows : matrixData.pegawai_rows.slice((page - 1) * pageSize, page * pageSize)).map((pegawai, pIdx) => {
+              {(pageSize === 'all' ? filteredPegawaiRows : filteredPegawaiRows.slice((page - 1) * pageSize, page * pageSize)).map((pegawai, pIdx) => {
                 const rowNum = (pageSize === 'all' ? 0 : (page - 1) * pageSize) + pIdx + 1;
                 const subText = pegawai.unit_kerja && pegawai.jabatan && pegawai.jabatan !== pegawai.unit_kerja
                   ? `${pegawai.unit_kerja} • ${pegawai.jabatan}`
@@ -534,7 +881,7 @@ export default function RosterDinasGrid({ hasSdmAccess = true, activeShifts = []
 
                     {/* Day Cells 1 to 31 */}
                     {matrixData.days.map(d => {
-                      const shift = pegawai.shifts[String(d.day)];
+                      const shift = resolveMatrixCell(pegawai.shifts[String(d.day)], shiftsMetaMap);
                       const isKoreksi = viewMode === 'final' && shift?.sumber === 'koreksi';
                       let cellTooltip = `${pegawai.nama}\n${d.day_name}, ${d.day} ${NAMA_BULAN[bulan - 1]} ${tahun}`;
                       if (shift) {
@@ -562,7 +909,7 @@ export default function RosterDinasGrid({ hasSdmAccess = true, activeShifts = []
                             <div
                               className={`roster-shift-pill ${shift.is_libur ? 'is-libur' : ''} ${isKoreksi ? 'is-koreksi' : ''}`}
                               style={{
-                                background: shift.warna || (shift.is_libur ? '#94a3b8' : '#3b82f6'),
+                                background: getShiftColor(shift),
                               }}
                             >
                               {shift.kode}
@@ -593,9 +940,9 @@ export default function RosterDinasGrid({ hasSdmAccess = true, activeShifts = []
           </table>
         )}
       </div>
-      {matrixData && matrixData.pegawai_rows?.length > 0 && (
+      {matrixData && filteredPegawaiRows.length > 0 && (
         <SdmPagination
-          totalItems={matrixData.pegawai_rows.length}
+          totalItems={filteredPegawaiRows.length}
           page={page}
           setPage={setPage}
           pageSize={pageSize}
@@ -623,7 +970,7 @@ export default function RosterDinasGrid({ hasSdmAccess = true, activeShifts = []
             <div key={s.id} className="roster-legend-item" title={s.nama}>
               <div
                 className="roster-legend-color-dot"
-                style={{ background: s.warna || (s.is_libur ? '#94a3b8' : '#3b82f6') }}
+                style={{ background: getShiftColor(s) }}
               />
               <span>
                 <strong>{s.kode}</strong>{' '}
@@ -679,7 +1026,7 @@ export default function RosterDinasGrid({ hasSdmAccess = true, activeShifts = []
                 {selectedCell.currentShift && (
                   <div style={{ marginTop: '4px' }}>
                     <strong>Shift Aktif ({viewMode === 'master' ? 'Master' : 'Final'}):</strong>{' '}
-                    <span style={{ color: selectedCell.currentShift.warna, fontWeight: '700' }}>
+                    <span style={{ color: getShiftColor(selectedCell.currentShift), fontWeight: '700' }}>
                       {selectedCell.currentShift.kode} - {selectedCell.currentShift.nama}
                     </span>{' '}
                     ({selectedCell.currentShift.jam_masuk || '-'} s/d {selectedCell.currentShift.jam_pulang || '-'})
@@ -711,7 +1058,7 @@ export default function RosterDinasGrid({ hasSdmAccess = true, activeShifts = []
                         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', width: '100%' }}>
                           <span
                             style={{
-                              background: s.warna || '#3b82f6',
+                              background: getShiftColor(s),
                               color: '#fff',
                               padding: '2px 8px',
                               borderRadius: '4px',
@@ -929,6 +1276,190 @@ export default function RosterDinasGrid({ hasSdmAccess = true, activeShifts = []
                   disabled={copyingMonth}
                 >
                   {copyingMonth ? 'Menyalin Master...' : 'Mulai Salin Master'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>,
+        document.body
+      )}
+      {/* ════════════════ IMPORT EXCEL MASTER MODAL ════════════════ */}
+      {isImportModalOpen && createPortal(
+        <div className="roster-modal-backdrop" onClick={() => !importingExcel && setIsImportModalOpen(false)}>
+          <div className="roster-modal-content" style={{ maxWidth: '620px' }} onClick={(e) => e.stopPropagation()}>
+            <form onSubmit={handleImportSubmit}>
+              <div className="roster-modal-header">
+                <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                  <Upload size={20} style={{ color: '#635bff' }} />
+                  <div>
+                    <div className="roster-modal-title">Import Jadwal Master dari Excel</div>
+                    <div style={{ fontSize: '12px', color: '#64748b' }}>
+                      Membaca sheet <strong>MASTER</strong> (.xlsm / .xlsx) lalu menyinkronkan ke Jadwal Final
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => !importingExcel && setIsImportModalOpen(false)}
+                  className="roster-modal-close-btn"
+                >
+                  <X size={18} />
+                </button>
+              </div>
+
+              <div className="roster-modal-body">
+                <label className="roster-import-dropzone">
+                  <input
+                    type="file"
+                    accept=".xlsx,.xlsm"
+                    onChange={handleImportFileChange}
+                    style={{ display: 'none' }}
+                    disabled={importingExcel || importLoadingPreview}
+                  />
+                  <FileSpreadsheet size={24} style={{ color: '#635bff' }} />
+                  <div style={{ fontWeight: 700, fontSize: '13px' }}>
+                    {importFile ? importFile.name : 'Klik untuk pilih file Excel Jadwal Dinas (.xlsm / .xlsx)'}
+                  </div>
+                  <div style={{ fontSize: '11.5px', opacity: 0.78 }}>
+                    {importFile
+                      ? `${(importFile.size / 1024).toFixed(1)} KB • Klik untuk ganti file`
+                      : 'Contoh: 1. ABSENSI BULAN Oktober 2026.xlsm (otomatis membaca sheet MASTER)'}
+                  </div>
+                </label>
+
+                {importLoadingPreview && (
+                  <div className="roster-modal-info-box" style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                    <RefreshCw size={15} className="spin" style={{ color: '#635bff' }} />
+                    <span>Membaca dan memvalidasi sheet MASTER...</span>
+                  </div>
+                )}
+
+                {importError && (
+                  <div className="roster-import-error">
+                    <AlertCircle size={16} style={{ flexShrink: 0, marginTop: '1px' }} />
+                    <span>{importError}</span>
+                  </div>
+                )}
+
+                {importPreview && !importLoadingPreview && (
+                  <>
+                    <div className="roster-import-meta-bar">
+                      <span>
+                        Sheet: <strong>{importPreview.sheet_name}</strong>
+                      </span>
+                      <span>
+                        Periode Terdeteksi:{' '}
+                        <strong>
+                          {NAMA_BULAN[(importPreview.bulan || 1) - 1]} {importPreview.tahun}
+                        </strong>{' '}
+                        ({importPreview.total_days} hari)
+                      </span>
+                    </div>
+
+                    <div className="roster-import-stats">
+                      <div className="roster-import-stat-card">
+                        <span className="roster-import-stat-label">Pegawai Cocok</span>
+                        <span className="roster-import-stat-value">{importPreview.matched_pegawai_count}</span>
+                      </div>
+                      <div className="roster-import-stat-card">
+                        <span className="roster-import-stat-label">Sel Shift Valid</span>
+                        <span className="roster-import-stat-value">{importPreview.total_valid_cells}</span>
+                      </div>
+                      <div className="roster-import-stat-card">
+                        <span className="roster-import-stat-label">Akan Ditambah</span>
+                        <span className="roster-import-stat-value" style={{ color: '#10b981' }}>
+                          {importPreview.will_create_count}
+                        </span>
+                      </div>
+                      <div className="roster-import-stat-card">
+                        <span className="roster-import-stat-label">
+                          {importOverwrite ? 'Diperbarui' : 'Dilewati'}
+                        </span>
+                        <span className="roster-import-stat-value" style={{ color: importOverwrite ? '#3b82f6' : '#64748b' }}>
+                          {importOverwrite ? importPreview.will_update_count : importPreview.will_skip_count}
+                        </span>
+                      </div>
+                    </div>
+
+                    {importPreview.shift_breakdown && Object.keys(importPreview.shift_breakdown).length > 0 && (
+                      <div>
+                        <div className="roster-modal-label" style={{ marginBottom: '6px' }}>
+                          Distribusi Kode Shift di Sheet MASTER:
+                        </div>
+                        <div className="roster-import-shifts-row">
+                          {Object.entries(importPreview.shift_breakdown).map(([kode, count]) => (
+                            <span
+                              key={kode}
+                              className="roster-import-shift-chip"
+                              style={{ background: getShiftColor({ kode }) }}
+                            >
+                              <span>{kode}</span>
+                              <span style={{ opacity: 0.9, fontWeight: 500 }}>({count})</span>
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {(importPreview.unmatched_pegawai_count > 0 || importPreview.invalid_cells_count > 0) && (
+                      <div className="roster-import-warnings">
+                        {importPreview.unmatched_pegawai_count > 0 && (
+                          <div style={{ marginBottom: importPreview.invalid_cells_count > 0 ? '6px' : 0 }}>
+                            <strong>{importPreview.unmatched_pegawai_count} pegawai tidak ditemukan di Data Pegawai RS:</strong>{' '}
+                            {importPreview.unmatched_pegawai.slice(0, 6).map(u => `${u.nama} (${u.pin})`).join(', ')}
+                            {importPreview.unmatched_pegawai_count > 6 ? ', ...' : ''}
+                          </div>
+                        )}
+                        {importPreview.invalid_cells_count > 0 && (
+                          <div>
+                            <strong>{importPreview.invalid_cells_count} sel dilewati (kode shift tidak dikenal):</strong>{' '}
+                            {importPreview.invalid_cells
+                              .slice(0, 6)
+                              .map(c => `${c.nama} [${c.tanggal}: "${c.kode}"]`)
+                              .join(', ')}
+                            {importPreview.invalid_cells_count > 6 ? ', ...' : ''}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </>
+                )}
+
+                <label htmlFor="import-overwrite-check" className="roster-overwrite-banner">
+                  <input
+                    type="checkbox"
+                    id="import-overwrite-check"
+                    checked={importOverwrite}
+                    onChange={handleToggleImportOverwrite}
+                    disabled={importingExcel || importLoadingPreview}
+                  />
+                  <span>
+                    Timpa Jadwal Master yang sudah ada di bulan tersebut jika kode shift berbeda (Koreksi/Tukar Shift tetap dipertahankan)
+                  </span>
+                </label>
+              </div>
+
+              <div className="roster-modal-footer">
+                <button
+                  type="button"
+                  className="btn-secondary-sdm"
+                  onClick={() => setIsImportModalOpen(false)}
+                  disabled={importingExcel}
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  className="btn-primary-sdm"
+                  disabled={
+                    !importFile ||
+                    importLoadingPreview ||
+                    importingExcel ||
+                    Boolean(importError) ||
+                    !importPreview
+                  }
+                >
+                  {importingExcel ? 'Mengimpor...' : 'Mulai Import Master'}
                 </button>
               </div>
             </form>

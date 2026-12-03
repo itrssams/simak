@@ -461,3 +461,223 @@ class BotRuntimeAutomationTestCase(SimpleTestCase):
             self.assertTrue(res_dev.data['sandbox_redirect_enabled'])
 
 
+class SdmRosterImportMasterTests(TestCase):
+    def setUp(self):
+        self.unit = Unit.objects.create(nama='SDM Center')
+        self.user_karyawan = User.objects.create_user(
+            username='roster_karyawan',
+            password='password123',
+            role='karyawan',
+            unit=self.unit,
+            is_sdm=False,
+        )
+        self.user_sdm = User.objects.create_user(
+            username='roster_sdm',
+            password='password123',
+            role='karyawan',
+            unit=self.unit,
+            is_sdm=True,
+        )
+
+        from sdm.models import Pegawai, Shift
+
+        self.peg1 = Pegawai.objects.create(
+            nama='dr. Sadik Test',
+            pin='001',
+            jabatan='Direksi',
+            unit_kerja='Direksi',
+            kategori='NON_SHIFT',
+        )
+        self.peg2 = Pegawai.objects.create(
+            nama='Aldyan Test',
+            pin='304',
+            jabatan='APOTIK',
+            unit_kerja='APOTIK',
+            kategori='SHIFT',
+        )
+
+        self.shift_p1 = Shift.objects.create(
+            kelompok='UMUM', kode='P1', nama='Pagi Non-Shift',
+            jam_masuk=time(8, 0), jam_pulang=time(16, 0), warna='#3b82f6',
+        )
+        self.shift_s = Shift.objects.create(
+            kelompok='UMUM', kode='S', nama='Shift Siang',
+            jam_masuk=time(14, 0), jam_pulang=time(21, 0), warna='#d97706',
+        )
+        self.shift_p = Shift.objects.create(
+            kelompok='UMUM', kode='P', nama='Shift Pagi',
+            jam_masuk=time(7, 30), jam_pulang=time(14, 30), warna='#10b981',
+        )
+        self.shift_l = Shift.objects.create(
+            kelompok='UMUM', kode='L', nama='Libur',
+            is_libur=True, warna='#475569',
+        )
+        self.shift_ct = Shift.objects.create(
+            kelompok='UMUM', kode='CT', nama='Cuti',
+            is_libur=True, warna='#ec4899',
+        )
+        self.client = APIClient()
+
+    def _build_master_workbook_bytes(self, day1_code_peg2='P'):
+        import io
+        import openpyxl
+        from datetime import datetime as dt, timedelta
+
+        wb = openpyxl.Workbook()
+        ws_other = wb.active
+        ws_other.title = 'Sheet1'
+        ws_other['A1'] = 'Catatan'
+
+        ws = wb.create_sheet(title='MASTER')
+        ws['B3'] = 'JADWAL DINAS'
+        ws['B5'] = 'Bulan November 2026'
+
+        # Row 6 header: Col B No., Col D NAMA, Col G..AK dates 1 Nov .. 1 Des (31 col rollover)
+        ws.cell(row=6, column=2, value='No.')
+        ws.cell(row=6, column=4, value='NAMA')
+        ws.cell(row=6, column=5, value='NIK')
+        ws.cell(row=6, column=6, value='JABATAN')
+        start_dt = dt(2026, 11, 1)
+        for offset in range(31):
+            ws.cell(row=6, column=7 + offset, value=start_dt + timedelta(days=offset))
+
+        # Row 7 hari
+        ws.cell(row=7, column=7, value='Minggu')
+
+        # Row 9 Pegawai 1 (PIN 001)
+        ws.cell(row=9, column=1, value='NON SHIFT')
+        ws.cell(row=9, column=2, value=1)
+        ws.cell(row=9, column=3, value='001')
+        ws.cell(row=9, column=4, value='dr. Sadik Test')
+        ws.cell(row=9, column=6, value='Direksi')
+        ws.cell(row=9, column=7, value='P1')     # 2026-11-01
+        ws.cell(row=9, column=8, value='L')      # 2026-11-02
+        ws.cell(row=9, column=11, value='P1')    # 2026-11-05 (akan di-override koreksi CT)
+        ws.cell(row=9, column=36, value='P1')    # 2026-11-30
+        ws.cell(row=9, column=37, value='P1')    # 2026-12-01 (rollover - wajib diabaikan)
+
+        # Row 10 Pegawai 2 (PIN 304, lowercase 's' & typo 'LS')
+        ws.cell(row=10, column=1, value='SHIF')
+        ws.cell(row=10, column=2, value=2)
+        ws.cell(row=10, column=3, value=304)
+        ws.cell(row=10, column=4, value='Aldyan Test')
+        ws.cell(row=10, column=6, value='APOTIK')
+        ws.cell(row=10, column=7, value=day1_code_peg2)  # 2026-11-01
+        ws.cell(row=10, column=8, value='s')             # 2026-11-02 lowercase
+        ws.cell(row=10, column=9, value='LS')            # 2026-11-03 typo unknown
+        ws.cell(row=10, column=37, value='S')            # 2026-12-01 (rollover - wajib diabaikan)
+
+        # Row 11 Pegawai tidak terdaftar
+        ws.cell(row=11, column=1, value='SHIF')
+        ws.cell(row=11, column=2, value=3)
+        ws.cell(row=11, column=3, value='9999')
+        ws.cell(row=11, column=4, value='Pegawai Tidak Terdaftar')
+        ws.cell(row=11, column=7, value='P')
+
+        # Row 13+ footer summary table seperti di Excel asli
+        ws.cell(row=13, column=4, value='Kerohanian')
+        ws.cell(row=13, column=6, value='P1')
+        ws.cell(row=13, column=7, value=36)
+        ws.cell(row=14, column=4, value='=IF(G7="Minggu","L","P")')
+        ws.cell(row=14, column=7, value='P')
+
+        buf = io.BytesIO()
+        wb.save(buf)
+        buf.seek(0)
+        return buf.getvalue()
+
+    def test_import_master_excel_permissions_dry_run_persist_and_overwrite(self):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        from sdm.models import JadwalMaster, JadwalKoreksi, JadwalDinas
+
+        xlsx_bytes = self._build_master_workbook_bytes(day1_code_peg2='P')
+
+        # 1. Non-SDM ditolak (403)
+        self.client.force_authenticate(user=self.user_karyawan)
+        res_forbid = self.client.post(
+            '/api/sdm/roster/import_master_excel/',
+            {'file': SimpleUploadedFile('jadwal_nov.xlsx', xlsx_bytes), 'dry_run': 'true'},
+            format='multipart',
+        )
+        self.assertEqual(res_forbid.status_code, status.HTTP_403_FORBIDDEN)
+
+        # 2. Dry-run oleh SDM tidak menulis DB
+        self.client.force_authenticate(user=self.user_sdm)
+        res_dry = self.client.post(
+            '/api/sdm/roster/import_master_excel/',
+            {'file': SimpleUploadedFile('jadwal_nov.xlsx', xlsx_bytes), 'dry_run': 'true'},
+            format='multipart',
+        )
+        self.assertEqual(res_dry.status_code, status.HTTP_200_OK)
+        self.assertTrue(res_dry.data['dry_run'])
+        self.assertEqual(res_dry.data['sheet_name'], 'MASTER')
+        self.assertEqual(res_dry.data['bulan'], 11)
+        self.assertEqual(res_dry.data['tahun'], 2026)
+        self.assertEqual(res_dry.data['matched_pegawai_count'], 2)
+        self.assertEqual(res_dry.data['unmatched_pegawai_count'], 1)
+        self.assertEqual(res_dry.data['invalid_cells_count'], 1)
+        self.assertEqual(res_dry.data['invalid_cells'][0]['kode'], 'LS')
+        self.assertEqual(res_dry.data['total_valid_cells'], 6)  # 4 cells peg1 (Nov only) + 2 cells peg2 (Nov only)
+        self.assertEqual(JadwalMaster.objects.count(), 0)
+
+        # 3. Buat koreksi CT di 2026-11-05 sebelum import; harus tetap terjaga sebagai koreksi saat import
+        JadwalKoreksi.objects.create(
+            pegawai=self.peg1,
+            tanggal=date(2026, 11, 5),
+            shift=self.shift_ct,
+            jenis='cuti',
+            alasan='Cuti tahunan',
+            created_by=self.user_sdm,
+        )
+
+        res_imp = self.client.post(
+            '/api/sdm/roster/import_master_excel/',
+            {'file': SimpleUploadedFile('jadwal_nov.xlsx', xlsx_bytes), 'dry_run': 'false', 'overwrite': 'true'},
+            format='multipart',
+        )
+        self.assertEqual(res_imp.status_code, status.HTTP_200_OK)
+        self.assertFalse(res_imp.data['dry_run'])
+        self.assertEqual(res_imp.data['created_count'], 6)
+
+        # Pastikan rollover 2026-12-01 tidak masuk JadwalMaster
+        self.assertFalse(JadwalMaster.objects.filter(tanggal=date(2026, 12, 1)).exists())
+
+        # Pastikan lowercase 's' terpetakan ke Shift S
+        jm_peg2_d2 = JadwalMaster.objects.get(pegawai=self.peg2, tanggal=date(2026, 11, 2))
+        self.assertEqual(jm_peg2_d2.shift_id, self.shift_s.id)
+
+        # Pastikan JadwalDinas tgl 5 Nov tetap memakai koreksi CT dan shift_master P1
+        jd_d5 = JadwalDinas.objects.get(pegawai=self.peg1, tanggal=date(2026, 11, 5))
+        self.assertEqual(jd_d5.sumber, 'koreksi')
+        self.assertEqual(jd_d5.shift_id, self.shift_ct.id)
+        self.assertEqual(jd_d5.shift_master_id, self.shift_p1.id)
+
+        # 4. Uji overwrite=false vs overwrite=true saat sel tgl 1 Nov berubah dari P -> S
+        xlsx_changed = self._build_master_workbook_bytes(day1_code_peg2='S')
+        res_skip = self.client.post(
+            '/api/sdm/roster/import_master_excel/',
+            {'file': SimpleUploadedFile('jadwal_nov_v2.xlsx', xlsx_changed), 'dry_run': 'false', 'overwrite': 'false'},
+            format='multipart',
+        )
+        self.assertEqual(res_skip.status_code, status.HTTP_200_OK)
+        self.assertEqual(res_skip.data['updated_count'], 0)
+        self.assertGreaterEqual(res_skip.data['skipped_count'], 1)
+        self.assertEqual(
+            JadwalMaster.objects.get(pegawai=self.peg2, tanggal=date(2026, 11, 1)).shift_id,
+            self.shift_p.id,
+        )
+
+        res_over = self.client.post(
+            '/api/sdm/roster/import_master_excel/',
+            {'file': SimpleUploadedFile('jadwal_nov_v2.xlsx', xlsx_changed), 'dry_run': 'false', 'overwrite': 'true'},
+            format='multipart',
+        )
+        self.assertEqual(res_over.status_code, status.HTTP_200_OK)
+        self.assertEqual(res_over.data['updated_count'], 1)
+        self.assertEqual(
+            JadwalMaster.objects.get(pegawai=self.peg2, tanggal=date(2026, 11, 1)).shift_id,
+            self.shift_s.id,
+        )
+
+
+

@@ -14,9 +14,10 @@
 
 
 .aset-container {
+    width: 100%;
     padding: 0;
     max-width: 100%;
-    margin: 0 auto;
+    margin: 0;
     color: #e2e8f0;
     font-size: 13px;
 }
@@ -965,7 +966,8 @@ body:has(.aset-modal-overlay) {
     transition: background 0.15s ease;
 }
 
-.aset-autocomplete-item:hover {
+.aset-autocomplete-item:hover,
+.aset-autocomplete-item.active {
     background: #1e293b;
 }
 
@@ -1946,7 +1948,8 @@ body:has(.aset-modal-overlay) {
     color: #0f172a !important;
 }
 
-[data-theme="light"] .aset-autocomplete-item:hover {
+[data-theme="light"] .aset-autocomplete-item:hover,
+[data-theme="light"] .aset-autocomplete-item.active {
     background: #f8fafc !important;
 }
 

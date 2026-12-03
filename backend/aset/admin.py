@@ -8,6 +8,11 @@ from .models import (
     AsetRiwayat,
     AsetPengaturan,
     AsetTeknisi,
+    AsetDokumen,
+    AsetPemeliharaan,
+    AsetMutasi,
+    AsetPeminjaman,
+    AsetPenghapusan,
 )
 
 
@@ -59,4 +64,39 @@ class AsetTeknisiAdmin(admin.ModelAdmin):
     list_display = ('nama', 'kategori', 'user', 'is_active')
     list_filter = ('kategori', 'is_active')
     search_fields = ('nama', 'user__username', 'user__first_name', 'user__last_name')
+
+
+@admin.register(AsetDokumen)
+class AsetDokumenAdmin(admin.ModelAdmin):
+    list_display = ('aset', 'kategori', 'judul', 'nomor_dokumen', 'tanggal_dokumen', 'tanggal_berlaku_sampai')
+    list_filter = ('kategori', 'created_at')
+    search_fields = ('aset__kode_aset', 'judul', 'nomor_dokumen')
+
+
+@admin.register(AsetPemeliharaan)
+class AsetPemeliharaanAdmin(admin.ModelAdmin):
+    list_display = ('nomor_jadwal', 'aset', 'jenis_kegiatan', 'judul', 'tanggal_jadwal', 'status', 'hasil')
+    list_filter = ('jenis_kegiatan', 'status', 'hasil')
+    search_fields = ('nomor_jadwal', 'aset__kode_aset', 'judul', 'nomor_sertifikat')
+
+
+@admin.register(AsetMutasi)
+class AsetMutasiAdmin(admin.ModelAdmin):
+    list_display = ('nomor_mutasi', 'aset', 'unit_asal', 'unit_tujuan', 'tanggal_pengajuan', 'status')
+    list_filter = ('status', 'tanggal_pengajuan')
+    search_fields = ('nomor_mutasi', 'aset__kode_aset', 'alasan_mutasi')
+
+
+@admin.register(AsetPeminjaman)
+class AsetPeminjamanAdmin(admin.ModelAdmin):
+    list_display = ('nomor_peminjaman', 'aset', 'peminjam_tipe', 'nama_peminjam', 'tanggal_pinjam', 'tanggal_rencana_kembali', 'status')
+    list_filter = ('status', 'peminjam_tipe', 'tanggal_pinjam')
+    search_fields = ('nomor_peminjaman', 'aset__kode_aset', 'nama_peminjam', 'keperluan')
+
+
+@admin.register(AsetPenghapusan)
+class AsetPenghapusanAdmin(admin.ModelAdmin):
+    list_display = ('nomor_penghapusan', 'aset', 'alasan', 'metode_penghapusan', 'tanggal_usulan', 'status')
+    list_filter = ('status', 'alasan', 'metode_penghapusan', 'perlu_limbah_b3', 'tanggal_usulan')
+    search_fields = ('nomor_penghapusan', 'aset__kode_aset', 'aset__deskripsi', 'nomor_sk_persetujuan')
 

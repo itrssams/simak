@@ -1,13 +1,37 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
-import { X, Calculator, History, FileText, QrCode, Wrench, ChevronDown, ChevronRight } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
+import {
+    X, Calculator, History, FileText, QrCode, Wrench,
+    ChevronDown, ChevronRight, FolderOpen, CalendarClock,
+    Upload, Trash2, ExternalLink
+} from 'lucide-react';
 import api from '../../api/axiosConfig';
+import { useAuth } from '../../context/AuthContext';
+import { useToast } from '../../context/ToastContext';
+import DateField from '../../components/DateField';
 import useBodyScrollLock from './useBodyScrollLock';
+import { isAsetManagerUser, canHandleAsetPerbaikanUser } from './asetPermissions';
 import resolveMediaUrl from '../../utils/resolveMediaUrl';
 import './Aset.css';
 
+const DOKUMEN_KATEGORI_OPTIONS = [
+    { value: 'faktur', label: 'Faktur / Kwitansi Pembelian', financialOnly: true },
+    { value: 'garansi', label: 'Kartu / Sertifikat Garansi' },
+    { value: 'kalibrasi', label: 'Sertifikat Kalibrasi' },
+    { value: 'manual', label: 'Manual / SOP Penggunaan' },
+    { value: 'legalitas', label: 'Dokumen Legalitas / Kepemilikan' },
+    { value: 'bast', label: 'Berita Acara Serah Terima' },
+    { value: 'lainnya', label: 'Dokumen Lainnya' },
+];
+
 export default function AsetDetailModal({ asetId, isOpen, onClose, isFinancialViewer, onOpenQr }) {
     useBodyScrollLock(isOpen, onClose);
+    const { user } = useAuth();
+    const toast = useToast();
+    const navigate = useNavigate();
+    const isAsetAdmin = isAsetManagerUser(user);
+    const canTechHandle = canHandleAsetPerbaikanUser(user);
 
     const bodyRef = useRef(null);
     const [tab, setTab] = useState('info');
@@ -18,16 +42,83 @@ export default function AsetDetailModal({ asetId, isOpen, onClose, isFinancialVi
     const [loadingJadwal, setLoadingJadwal] = useState(false);
     const [expandedRepairIds, setExpandedRepairIds] = useState({});
 
+    // Form unggah dokumen baru
+    const [showUploadDoc, setShowUploadDoc] = useState(false);
+    const [uploadingDoc, setUploadingDoc] = useState(false);
+    const [docForm, setDocForm] = useState({
+        kategori: 'lainnya',
+        judul: '',
+        nomor_dokumen: '',
+        tanggal_dokumen: '',
+        tanggal_berlaku_sampai: '',
+        catatan: '',
+    });
+    const [docFile, setDocFile] = useState(null);
+
     useEffect(() => {
         if (isOpen && asetId) {
             setTab('info');
             setExpandedRepairIds({});
+            setShowUploadDoc(false);
+            setDocFile(null);
             loadDetail();
             if (isFinancialViewer) {
                 loadJadwal();
             }
         }
     }, [isOpen, asetId]);
+
+    const handleUploadDocument = async (e) => {
+        e.preventDefault();
+        if (!docFile) {
+            toast.error('Pilih file dokumen terlebih dahulu.');
+            return;
+        }
+        setUploadingDoc(true);
+        try {
+            const fd = new FormData();
+            fd.append('aset', asetId);
+            fd.append('kategori', docForm.kategori);
+            fd.append('judul', docForm.judul.trim());
+            fd.append('nomor_dokumen', docForm.nomor_dokumen.trim());
+            fd.append('tanggal_dokumen', docForm.tanggal_dokumen || '');
+            fd.append('tanggal_berlaku_sampai', docForm.tanggal_berlaku_sampai || '');
+            fd.append('catatan', docForm.catatan.trim());
+            fd.append('file', docFile);
+            await api.post('/aset/dokumen/', fd, {
+                headers: { 'Content-Type': 'multipart/form-data' },
+            });
+            toast.success('Dokumen aset berhasil diunggah.');
+            setShowUploadDoc(false);
+            setDocForm({
+                kategori: 'lainnya',
+                judul: '',
+                nomor_dokumen: '',
+                tanggal_dokumen: '',
+                tanggal_berlaku_sampai: '',
+                catatan: '',
+            });
+            setDocFile(null);
+            loadDetail();
+        } catch (err) {
+            const d = err.response?.data;
+            const msg = d?.file || d?.tanggal_berlaku_sampai || d?.detail || 'Gagal mengunggah dokumen.';
+            toast.error(Array.isArray(msg) ? msg[0] : msg);
+        } finally {
+            setUploadingDoc(false);
+        }
+    };
+
+    const handleDeleteDocument = async (docId) => {
+        if (!window.confirm('Hapus dokumen ini dari arsip aset?')) return;
+        try {
+            await api.delete(`/aset/dokumen/${docId}/`);
+            toast.success('Dokumen berhasil dihapus.');
+            loadDetail();
+        } catch (err) {
+            toast.error(err.response?.data?.detail || 'Gagal menghapus dokumen.');
+        }
+    };
 
     const toggleRepairExpand = (pbkId) => {
         setExpandedRepairIds(prev => ({ ...prev, [pbkId]: !prev[pbkId] }));
@@ -136,6 +227,20 @@ export default function AsetDetailModal({ asetId, isOpen, onClose, isFinancialVi
                     >
                         <Wrench size={14} /> Riwayat Perbaikan ({data?.perbaikan_list?.length || 0})
                     </button>
+                    <button
+                        type="button"
+                        className={`aset-tab-btn ${tab === 'pemeliharaan' ? 'active' : ''}`}
+                        onClick={() => setTab('pemeliharaan')}
+                    >
+                        <CalendarClock size={14} /> Preventif &amp; Kalibrasi ({data?.pemeliharaan_list?.length || 0})
+                    </button>
+                    <button
+                        type="button"
+                        className={`aset-tab-btn ${tab === 'dokumen' ? 'active' : ''}`}
+                        onClick={() => setTab('dokumen')}
+                    >
+                        <FolderOpen size={14} /> Dokumen &amp; Arsip ({data?.dokumen_list?.length || 0})
+                    </button>
                 </div>
 
                 <div className="aset-modal-body" ref={bodyRef}>
@@ -226,7 +331,10 @@ export default function AsetDetailModal({ asetId, isOpen, onClose, isFinancialVi
                                                 <div className="aset-detail-label">Tingkat Kelayakan</div>
                                                 <span className={`aset-status-text ${getKelayakanTone(data.status_kelayakan)}`}>
                                                     <span className="aset-status-dot" />
-                                                    <span>{data.status_kelayakan_label}</span>
+                                                    <span>
+                                                        {data.status_kelayakan_label}
+                                                        {data.kondisi_pedoman ? ` • ${data.kondisi_pedoman}` : ''}
+                                                    </span>
                                                 </span>
                                             </div>
                                         </div>
@@ -277,6 +385,60 @@ export default function AsetDetailModal({ asetId, isOpen, onClose, isFinancialVi
                                                 <div className="aset-detail-prose">{data.catatan_verifikasi}</div>
                                             </div>
                                         )}
+                                        {data.peminjaman_aktif && (
+                                            <div style={{ marginTop: '14px', padding: '10px 12px', borderRadius: '6px', border: '1px solid rgba(56, 189, 248, 0.3)', background: 'rgba(56, 189, 248, 0.06)' }}>
+                                                <div className="aset-detail-label" style={{ marginBottom: '4px' }}>Status Peminjaman Aktif ({data.peminjaman_aktif.nomor_peminjaman})</div>
+                                                <div style={{ fontSize: '12.5px', display: 'flex', gap: '14px', flexWrap: 'wrap' }}>
+                                                    <span>Peminjam: <strong>{data.peminjaman_aktif.nama_peminjam}</strong>{data.peminjaman_aktif.unit_peminjam_nama ? ` (${data.peminjaman_aktif.unit_peminjam_nama})` : ''}</span>
+                                                    <span>Periode: {data.peminjaman_aktif.tanggal_pinjam} s/d <strong>{data.peminjaman_aktif.tanggal_rencana_kembali}</strong></span>
+                                                    {data.peminjaman_aktif.status_tempo === 'terlambat' && (
+                                                        <span style={{ color: '#f87171', fontWeight: 600 }}>Terlambat {Math.abs(data.peminjaman_aktif.sisa_hari || 0)} hari</span>
+                                                    )}
+                                                </div>
+                                            </div>
+                                        )}
+                                    </div>
+
+                                    {/* Seksi 3b: Informasi Garansi */}
+                                    <div className="aset-detail-section">
+                                        <div className="aset-detail-category-header">Masa Garansi</div>
+                                        <div className="aset-detail-grid-3">
+                                            <div>
+                                                <div className="aset-detail-label">Periode Garansi</div>
+                                                <div className="aset-detail-value">
+                                                    {(data.garansi_mulai || data.garansi_berakhir)
+                                                        ? `${data.garansi_mulai || '?'} s/d ${data.garansi_berakhir || '?'}`
+                                                        : 'Belum tercatat'}
+                                                </div>
+                                            </div>
+                                            <div>
+                                                <div className="aset-detail-label">Penyedia / Vendor Garansi</div>
+                                                <div className="aset-detail-value">{data.garansi_penyedia || '-'}</div>
+                                            </div>
+                                            <div>
+                                                <div className="aset-detail-label">Status Garansi</div>
+                                                <span className={`aset-status-text ${
+                                                    data.status_garansi === 'aktif'
+                                                        ? 'emerald'
+                                                        : data.status_garansi === 'segera_habis'
+                                                            ? 'amber'
+                                                            : data.status_garansi === 'berakhir'
+                                                                ? 'rose'
+                                                                : 'sky'
+                                                }`}>
+                                                    <span className="aset-status-dot" />
+                                                    <span>
+                                                        {data.status_garansi === 'aktif'
+                                                            ? 'Garansi Aktif'
+                                                            : data.status_garansi === 'segera_habis'
+                                                                ? 'Segera Berakhir (≤ 30 Hari)'
+                                                                : data.status_garansi === 'berakhir'
+                                                                    ? 'Masa Garansi Berakhir'
+                                                                    : 'Tidak Ada Data Garansi'}
+                                                    </span>
+                                                </span>
+                                            </div>
+                                        </div>
                                     </div>
 
                                     {/* Bagian Finansial (Hanya untuk Admin / Keuangan) */}
@@ -655,6 +817,243 @@ export default function AsetDetailModal({ asetId, isOpen, onClose, isFinancialVi
                                                     </div>
                                                 );
                                             })}
+                                        </div>
+                                    )}
+                                </div>
+                            )}
+
+                            {/* TAB 5: PREVENTIF & KALIBRASI */}
+                            {tab === 'pemeliharaan' && (
+                                <div>
+                                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px', gap: '8px', flexWrap: 'wrap' }}>
+                                        <span style={{ fontSize: '12.5px', color: 'var(--gdg-muted)' }}>
+                                            Riwayat &amp; jadwal pemeliharaan preventif dan kalibrasi berkala aset.
+                                        </span>
+                                        <button
+                                            type="button"
+                                            className="btn-aset btn-aset-secondary"
+                                            style={{ height: '30px', minHeight: '30px', padding: '0 10px', fontSize: '12px' }}
+                                            onClick={() => {
+                                                onClose();
+                                                navigate(`/aset/pemeliharaan?q=${encodeURIComponent(data.kode_aset)}`);
+                                            }}
+                                        >
+                                            <CalendarClock size={13} /> Kelola di Menu Preventif &amp; Kalibrasi
+                                        </button>
+                                    </div>
+                                    {(!data.pemeliharaan_list || data.pemeliharaan_list.length === 0) ? (
+                                        <div style={{ textAlign: 'center', padding: '48px 20px', color: 'var(--gdg-muted)' }}>
+                                            <CalendarClock size={32} style={{ margin: '0 auto 10px', display: 'block', opacity: 0.45 }} />
+                                            <div style={{ fontSize: '13px', fontWeight: 600, color: 'var(--gdg-text)' }}>Belum Ada Jadwal Preventif / Kalibrasi</div>
+                                            <div style={{ fontSize: '12px', marginTop: '4px' }}>
+                                                Jadwal pemeliharaan rutin dan kalibrasi alat dapat dibuat melalui menu Preventif &amp; Kalibrasi.
+                                            </div>
+                                        </div>
+                                    ) : (
+                                        <div style={{ display: 'grid', gap: '10px' }}>
+                                            {data.pemeliharaan_list.map(pm => (
+                                                <div key={pm.id} className="aset-detail-section" style={{ marginBottom: 0 }}>
+                                                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap', marginBottom: '6px' }}>
+                                                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                                                            <span style={{ fontFamily: 'monospace', fontWeight: 600, fontSize: '12.5px' }}>{pm.nomor_jadwal}</span>
+                                                            <span style={{ fontSize: '11.5px', color: '#818cf8', fontWeight: 600 }}>{pm.jenis_kegiatan_label}</span>
+                                                            <span style={{ fontWeight: 600, fontSize: '13px' }}>{pm.judul}</span>
+                                                        </div>
+                                                        <span className={`aset-status-text ${
+                                                            pm.status === 'selesai'
+                                                                ? 'emerald'
+                                                                : pm.status_jatuh_tempo === 'terlambat'
+                                                                    ? 'rose'
+                                                                    : pm.status_jatuh_tempo === 'segera'
+                                                                        ? 'amber'
+                                                                        : 'sky'
+                                                        }`}>
+                                                            <span className="aset-status-dot" />
+                                                            <span>{pm.status_label}</span>
+                                                        </span>
+                                                    </div>
+                                                    <div style={{ display: 'flex', gap: '14px', flexWrap: 'wrap', fontSize: '12px', color: 'var(--gdg-muted)' }}>
+                                                        <span>Jadwal: <strong style={{ color: 'var(--gdg-text)' }}>{pm.tanggal_jadwal}</strong></span>
+                                                        {pm.tanggal_pelaksanaan && <span>Dilaksanakan: {pm.tanggal_pelaksanaan}</span>}
+                                                        {pm.hasil_label && <span>Hasil: <strong style={{ color: 'var(--gdg-text)' }}>{pm.hasil_label}</strong></span>}
+                                                        {pm.nomor_sertifikat && <span>No. Sertifikat: <span style={{ fontFamily: 'monospace' }}>{pm.nomor_sertifikat}</span></span>}
+                                                        {pm.pelaksana && <span>Pelaksana: {pm.pelaksana}</span>}
+                                                        {pm.lampiran && (
+                                                            <a href={resolveMediaUrl(pm.lampiran)} target="_blank" rel="noreferrer" style={{ color: '#38bdf8', display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
+                                                                Lampiran <ExternalLink size={11} />
+                                                            </a>
+                                                        )}
+                                                    </div>
+                                                </div>
+                                            ))}
+                                        </div>
+                                    )}
+                                </div>
+                            )}
+
+                            {/* TAB 6: DOKUMEN & ARSIP */}
+                            {tab === 'dokumen' && (
+                                <div>
+                                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px', gap: '8px', flexWrap: 'wrap' }}>
+                                        <span style={{ fontSize: '12.5px', color: 'var(--gdg-muted)' }}>
+                                            Arsip faktur, garansi, sertifikat kalibrasi, manual alat, legalitas, dan BAST.
+                                        </span>
+                                        {(isAsetAdmin || canTechHandle || ['menunggu_verifikasi', 'ditolak'].includes(data.status_verifikasi)) && (
+                                            <button
+                                                type="button"
+                                                className="btn-aset btn-aset-primary"
+                                                style={{ height: '30px', minHeight: '30px', padding: '0 10px', fontSize: '12px' }}
+                                                onClick={() => setShowUploadDoc(prev => !prev)}
+                                            >
+                                                <Upload size={13} /> {showUploadDoc ? 'Tutup Form Unggah' : 'Unggah Dokumen'}
+                                            </button>
+                                        )}
+                                    </div>
+
+                                    {showUploadDoc && (
+                                        <form onSubmit={handleUploadDocument} className="aset-detail-section" style={{ marginBottom: '16px' }}>
+                                            <div className="aset-form-grid-2">
+                                                <div className="aset-form-group">
+                                                    <label className="aset-form-label">Kategori Dokumen *</label>
+                                                    <select
+                                                        className="aset-form-select"
+                                                        value={docForm.kategori}
+                                                        onChange={e => setDocForm({ ...docForm, kategori: e.target.value })}
+                                                        required
+                                                    >
+                                                        {DOKUMEN_KATEGORI_OPTIONS.filter(opt => {
+                                                            if (!isAsetAdmin && canTechHandle) {
+                                                                return ['kalibrasi', 'manual', 'lainnya'].includes(opt.value);
+                                                            }
+                                                            if (opt.financialOnly && !isFinancialViewer) return false;
+                                                            return true;
+                                                        }).map(opt => (
+                                                            <option key={opt.value} value={opt.value}>{opt.label}</option>
+                                                        ))}
+                                                    </select>
+                                                </div>
+                                                <div className="aset-form-group">
+                                                    <label className="aset-form-label">Judul Dokumen *</label>
+                                                    <input
+                                                        type="text"
+                                                        className="aset-form-input"
+                                                        placeholder="Misal: Sertifikat Kalibrasi BPFK 2026"
+                                                        value={docForm.judul}
+                                                        onChange={e => setDocForm({ ...docForm, judul: e.target.value })}
+                                                        required
+                                                    />
+                                                </div>
+                                            </div>
+                                            <div className="aset-form-grid-3">
+                                                <div className="aset-form-group">
+                                                    <label className="aset-form-label">Nomor Dokumen (Opsional)</label>
+                                                    <input
+                                                        type="text"
+                                                        className="aset-form-input"
+                                                        placeholder="No. Sertifikat / Faktur / BAST"
+                                                        value={docForm.nomor_dokumen}
+                                                        onChange={e => setDocForm({ ...docForm, nomor_dokumen: e.target.value })}
+                                                    />
+                                                </div>
+                                                <div className="aset-form-group">
+                                                    <label className="aset-form-label">Tanggal Dokumen</label>
+                                                    <DateField
+                                                        value={docForm.tanggal_dokumen}
+                                                        onChange={val => setDocForm({ ...docForm, tanggal_dokumen: val })}
+                                                        placeholder="Pilih tanggal..."
+                                                    />
+                                                </div>
+                                                <div className="aset-form-group">
+                                                    <label className="aset-form-label">Berlaku Sampai</label>
+                                                    <DateField
+                                                        value={docForm.tanggal_berlaku_sampai}
+                                                        onChange={val => setDocForm({ ...docForm, tanggal_berlaku_sampai: val })}
+                                                        placeholder="Opsional..."
+                                                    />
+                                                </div>
+                                            </div>
+                                            <div className="aset-form-grid-2">
+                                                <div className="aset-form-group" style={{ marginBottom: 0 }}>
+                                                    <label className="aset-form-label">File (PDF / Gambar / Word / Excel, maks 10 MB) *</label>
+                                                    <input
+                                                        type="file"
+                                                        className="aset-form-input"
+                                                        accept=".pdf,.jpg,.jpeg,.png,.webp,.doc,.docx,.xls,.xlsx"
+                                                        onChange={e => setDocFile(e.target.files?.[0] || null)}
+                                                        required
+                                                    />
+                                                </div>
+                                                <div className="aset-form-group" style={{ marginBottom: 0 }}>
+                                                    <label className="aset-form-label">Catatan (Opsional)</label>
+                                                    <input
+                                                        type="text"
+                                                        className="aset-form-input"
+                                                        placeholder="Keterangan singkat..."
+                                                        value={docForm.catatan}
+                                                        onChange={e => setDocForm({ ...docForm, catatan: e.target.value })}
+                                                    />
+                                                </div>
+                                            </div>
+                                            <div style={{ marginTop: '12px', display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
+                                                <button type="button" className="btn-aset btn-aset-secondary" onClick={() => setShowUploadDoc(false)}>Batal</button>
+                                                <button type="submit" className="btn-aset btn-aset-primary" disabled={uploadingDoc}>
+                                                    {uploadingDoc ? 'Mengunggah...' : 'Simpan Dokumen'}
+                                                </button>
+                                            </div>
+                                        </form>
+                                    )}
+
+                                    {(!data.dokumen_list || data.dokumen_list.length === 0) ? (
+                                        <div style={{ textAlign: 'center', padding: '48px 20px', color: 'var(--gdg-muted)' }}>
+                                            <FolderOpen size={32} style={{ margin: '0 auto 10px', display: 'block', opacity: 0.45 }} />
+                                            <div style={{ fontSize: '13px', fontWeight: 600, color: 'var(--gdg-text)' }}>Belum Ada Dokumen Diarsipkan</div>
+                                            <div style={{ fontSize: '12px', marginTop: '4px' }}>
+                                                Unggah faktur pembelian, garansi, sertifikat kalibrasi, atau dokumen legalitas aset di sini.
+                                            </div>
+                                        </div>
+                                    ) : (
+                                        <div style={{ display: 'grid', gap: '10px' }}>
+                                            {data.dokumen_list.map(doc => (
+                                                <div key={doc.id} className="aset-detail-section" style={{ marginBottom: 0, display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
+                                                    <div>
+                                                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                                                            <span style={{ fontSize: '11px', fontWeight: 600, color: '#818cf8' }}>{doc.kategori_label}</span>
+                                                            <span style={{ fontWeight: 600, fontSize: '13px' }}>{doc.judul}</span>
+                                                            {doc.nomor_dokumen && (
+                                                                <span style={{ fontSize: '11.5px', fontFamily: 'monospace', color: 'var(--gdg-muted)' }}>No: {doc.nomor_dokumen}</span>
+                                                            )}
+                                                        </div>
+                                                        <div style={{ fontSize: '11.5px', color: 'var(--gdg-muted)', marginTop: '4px', display: 'flex', gap: '12px', flexWrap: 'wrap' }}>
+                                                            {doc.tanggal_dokumen && <span>Tgl: {doc.tanggal_dokumen}</span>}
+                                                            {doc.tanggal_berlaku_sampai && <span>Berlaku s/d: {doc.tanggal_berlaku_sampai}</span>}
+                                                            <span>Diunggah oleh: {doc.diunggah_oleh_nama || '-'}</span>
+                                                        </div>
+                                                    </div>
+                                                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                                                        {doc.file && (
+                                                            <a
+                                                                href={resolveMediaUrl(doc.file)}
+                                                                target="_blank"
+                                                                rel="noreferrer"
+                                                                className="btn-aset btn-aset-secondary"
+                                                                style={{ height: '30px', minHeight: '30px', padding: '0 10px', fontSize: '12px', textDecoration: 'none' }}
+                                                            >
+                                                                <ExternalLink size={13} /> Buka File
+                                                            </a>
+                                                        )}
+                                                        {(isAsetAdmin || doc.diunggah_oleh === user?.id) && (
+                                                            <button
+                                                                type="button"
+                                                                className="aset-icon-action is-danger"
+                                                                onClick={() => handleDeleteDocument(doc.id)}
+                                                                title="Hapus Dokumen"
+                                                            >
+                                                                <Trash2 size={14} />
+                                                            </button>
+                                                        )}
+                                                    </div>
+                                                </div>
+                                            ))}
                                         </div>
                                     )}
                                 </div>

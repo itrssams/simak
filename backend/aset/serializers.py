@@ -1,11 +1,35 @@
-from rest_framework import serializers
+import os
+from datetime import timedelta
 from decimal import Decimal
+from django.db import transaction
+from django.utils import timezone
+from rest_framework import serializers
 from .models import (
     AsetKelompok, AsetKategori, AsetJenis, AsetRuangan,
     Aset, AsetRiwayat, AsetPerbaikan, AsetPerbaikanLog,
-    AsetPengaturan, AsetTeknisi,
+    AsetPengaturan, AsetTeknisi, AsetDokumen, AsetPemeliharaan,
+    AsetMutasi, AsetPeminjaman,
+    AsetPenghapusan,
 )
-from .services import hitung_penyusutan_aset, generate_kode_aset, catat_riwayat_kelayakan, catat_mutasi_ruangan
+from .services import (
+    hitung_penyusutan_aset,
+    generate_kode_aset,
+    sync_kode_aset_for_asset_change,
+    catat_riwayat_kelayakan,
+    catat_mutasi_ruangan,
+    map_kelayakan_to_kondisi_pedoman,
+)
+
+
+def _compute_status_garansi(garansi_berakhir):
+    if not garansi_berakhir:
+        return 'tidak_ada'
+    today = timezone.now().date()
+    if garansi_berakhir < today:
+        return 'berakhir'
+    if garansi_berakhir <= today + timedelta(days=30):
+        return 'segera_habis'
+    return 'aktif'
 
 
 def _display_user_name(user):
@@ -42,6 +66,43 @@ def is_aset_manager(user):
     if getattr(user, 'role', '') == 'kepala_seksi' and getattr(user, 'unit', None) and 'umum' in user.unit.nama.lower():
         return True
     return False
+
+
+def _is_technician_unit_name(nama):
+    lower = (nama or '').lower()
+    return any(kw in lower for kw in ('ipsrs', 'elektro', 'atem'))
+
+
+def is_aset_technician(user):
+    """Menentukan apakah user merupakan teknisi IPSRS / Elektromedis yang menangani tiket perbaikan."""
+    if not user or not user.is_authenticated:
+        return False
+    if getattr(user, 'unit_id', None) and getattr(user, 'unit', None):
+        if _is_technician_unit_name(user.unit.nama):
+            return True
+    return AsetTeknisi.objects.filter(user=user, is_active=True).exists()
+
+
+def can_handle_aset_perbaikan(user):
+    """Menentukan apakah user berhak melihat seluruh tiket perbaikan serta mengupdate/finish progres."""
+    return bool(is_aset_manager(user) or is_aset_technician(user))
+
+
+def get_aset_accessible_unit_ids(user):
+    """
+    Mengembalikan daftar unit_id yang boleh diakses user di Manajemen Aset,
+    atau None jika user berhak melihat seluruh unit.
+    """
+    if not user or not user.is_authenticated:
+        return []
+    if is_financial_viewer(user):
+        return None
+    unit_id = getattr(user, 'unit_id', None)
+    if not unit_id:
+        return []
+    if getattr(user, 'role', '') == 'kepala_seksi' and getattr(user, 'unit', None):
+        return user.unit.get_descendant_ids(include_self=True)
+    return [unit_id]
 
 
 class AsetKelompokSerializer(serializers.ModelSerializer):
@@ -132,6 +193,8 @@ class AsetListSerializer(serializers.ModelSerializer):
     status_verifikasi_label = serializers.CharField(source='get_status_verifikasi_display', read_only=True)
     verified_by_nama = serializers.SerializerMethodField()
     created_by_nama = serializers.SerializerMethodField()
+    status_garansi = serializers.SerializerMethodField()
+    kondisi_pedoman = serializers.SerializerMethodField()
     penyusutan = serializers.SerializerMethodField()
 
     class Meta:
@@ -140,7 +203,7 @@ class AsetListSerializer(serializers.ModelSerializer):
             'id', 'kode_aset', 'deskripsi', 'merk', 'spesifikasi', 'nomor_seri', 'nomor_registrasi', 'perlu_kalibrasi',
             'jenis', 'jenis_nama', 'jenis_kode', 'kategori_nama', 'kategori_kode',
             'unit', 'unit_nama', 'ruangan', 'ruangan_nama', 'lokasi_teks',
-            'status_kelayakan', 'status_kelayakan_label',
+            'status_kelayakan', 'status_kelayakan_label', 'kondisi_pedoman',
             'status_aset', 'status_aset_label',
             'status_data', 'status_data_label',
             'status_verifikasi', 'status_verifikasi_label',
@@ -148,6 +211,7 @@ class AsetListSerializer(serializers.ModelSerializer):
             'created_by', 'created_by_nama',
             'status_kepemilikan',
             'tahun_pembuatan', 'bulan_perolehan',
+            'garansi_mulai', 'garansi_berakhir', 'garansi_penyedia', 'status_garansi',
             'foto', 'foto_awal', 'foto_terkini', 'rekomendasi_tindakan', 'catatan',
             'kelompok', 'kelompok_nama', 'masa_manfaat_bulan',
             'updated_at',
@@ -161,12 +225,19 @@ class AsetListSerializer(serializers.ModelSerializer):
     def get_created_by_nama(self, obj):
         return _display_user_name(obj.created_by)
 
+    def get_status_garansi(self, obj):
+        return _compute_status_garansi(obj.garansi_berakhir)
+
+    def get_kondisi_pedoman(self, obj):
+        return map_kelayakan_to_kondisi_pedoman(obj.status_kelayakan)
+
     def get_penyusutan(self, obj):
         request = self.context.get('request')
         user = request.user if request else None
         if not is_financial_viewer(user):
             return None
-        return hitung_penyusutan_aset(obj)
+        target_date = self.context.get('penyusutan_target_date')
+        return hitung_penyusutan_aset(obj, target_date=target_date)
 
     def to_representation(self, instance):
         data = super().to_representation(instance)
@@ -195,9 +266,14 @@ class AsetDetailSerializer(serializers.ModelSerializer):
     status_verifikasi_label = serializers.CharField(source='get_status_verifikasi_display', read_only=True)
     verified_by_nama = serializers.SerializerMethodField()
     created_by_nama = serializers.SerializerMethodField()
+    status_garansi = serializers.SerializerMethodField()
+    kondisi_pedoman = serializers.SerializerMethodField()
     penyusutan = serializers.SerializerMethodField()
     riwayat_list = AsetRiwayatSerializer(many=True, read_only=True)
     perbaikan_list = serializers.SerializerMethodField()
+    dokumen_list = serializers.SerializerMethodField()
+    pemeliharaan_list = serializers.SerializerMethodField()
+    peminjaman_aktif = serializers.SerializerMethodField()
 
     def get_verified_by_nama(self, obj):
         return _display_user_name(obj.verified_by)
@@ -205,8 +281,44 @@ class AsetDetailSerializer(serializers.ModelSerializer):
     def get_created_by_nama(self, obj):
         return _display_user_name(obj.created_by)
 
+    def get_status_garansi(self, obj):
+        return _compute_status_garansi(obj.garansi_berakhir)
+
+    def get_kondisi_pedoman(self, obj):
+        return map_kelayakan_to_kondisi_pedoman(obj.status_kelayakan)
+
     def get_perbaikan_list(self, obj):
         return AsetPerbaikanSerializer(obj.perbaikan_list.all()[:10], many=True, context=self.context).data
+
+    def get_dokumen_list(self, obj):
+        request = self.context.get('request')
+        user = request.user if request else None
+        qs = obj.dokumen_list.select_related('diunggah_oleh', 'aset').all()
+        if not is_financial_viewer(user):
+            qs = qs.exclude(kategori='faktur')
+        return AsetDokumenSerializer(qs, many=True, context=self.context).data
+
+    def get_pemeliharaan_list(self, obj):
+        qs = obj.pemeliharaan_list.select_related('aset', 'aset__unit', 'aset__ruangan', 'dibuat_oleh', 'diselesaikan_oleh').all()[:15]
+        return AsetPemeliharaanSerializer(qs, many=True, context=self.context).data
+
+    def get_peminjaman_aktif(self, obj):
+        active = next((p for p in obj.peminjaman_list.all() if p.status == 'dipinjam'), None)
+        if not active:
+            return None
+        diff = (active.tanggal_rencana_kembali - timezone.now().date()).days
+        status_tempo = 'terlambat' if diff < 0 else ('segera' if diff <= 3 else 'dipinjam')
+        return {
+            'id': active.id,
+            'nomor_peminjaman': active.nomor_peminjaman,
+            'peminjam_tipe': active.peminjam_tipe,
+            'nama_peminjam': active.nama_peminjam,
+            'unit_peminjam_nama': active.unit_peminjam.nama if active.unit_peminjam else None,
+            'tanggal_pinjam': active.tanggal_pinjam,
+            'tanggal_rencana_kembali': active.tanggal_rencana_kembali,
+            'status_tempo': status_tempo,
+            'sisa_hari': diff,
+        }
 
     class Meta:
         model = Aset
@@ -214,7 +326,7 @@ class AsetDetailSerializer(serializers.ModelSerializer):
             'id', 'kode_aset', 'deskripsi', 'merk', 'spesifikasi', 'nomor_seri', 'nomor_registrasi', 'perlu_kalibrasi',
             'jenis', 'jenis_nama', 'jenis_kode', 'kategori_nama', 'kategori_kode',
             'unit', 'unit_nama', 'ruangan', 'ruangan_nama', 'lokasi_teks',
-            'status_kelayakan', 'status_kelayakan_label',
+            'status_kelayakan', 'status_kelayakan_label', 'kondisi_pedoman',
             'status_aset', 'status_aset_label',
             'status_data', 'status_data_label',
             'status_verifikasi', 'status_verifikasi_label',
@@ -222,9 +334,11 @@ class AsetDetailSerializer(serializers.ModelSerializer):
             'created_by', 'created_by_nama',
             'status_kepemilikan',
             'tahun_pembuatan', 'bulan_perolehan',
+            'garansi_mulai', 'garansi_berakhir', 'garansi_penyedia', 'status_garansi',
             'kelompok', 'kelompok_nama', 'masa_manfaat_bulan',
             'foto', 'foto_awal', 'foto_terkini', 'rekomendasi_tindakan', 'catatan',
             'created_at', 'updated_at', 'riwayat_list', 'perbaikan_list',
+            'dokumen_list', 'pemeliharaan_list', 'peminjaman_aktif',
             'harga_perolehan', 'penyusutan'
         ]
 
@@ -233,7 +347,8 @@ class AsetDetailSerializer(serializers.ModelSerializer):
         user = request.user if request else None
         if not is_financial_viewer(user):
             return None
-        return hitung_penyusutan_aset(obj)
+        target_date = self.context.get('penyusutan_target_date')
+        return hitung_penyusutan_aset(obj, target_date=target_date)
 
     def to_representation(self, instance):
         data = super().to_representation(instance)
@@ -247,14 +362,35 @@ class AsetDetailSerializer(serializers.ModelSerializer):
         return data
 
 
+def compute_aset_status_data(harga_perolehan, bulan_perolehan):
+    """Menentukan kelengkapan data finansial aset (tanggal + nominal > 0)."""
+    if not harga_perolehan or harga_perolehan <= 0 or not bulan_perolehan:
+        return 'belum_lengkap'
+    return 'lengkap'
+
+
+def _normalize_nullable_fields(data, fields):
+    """Konversi string kosong pada field nullable menjadi None sebelum validasi DRF."""
+    mutable = data.copy() if hasattr(data, 'copy') else dict(data)
+    for field in fields:
+        if field in mutable:
+            val = mutable.get(field)
+            if isinstance(val, str) and not val.strip():
+                mutable[field] = None
+    return mutable
+
+
 class AsetInputSerializer(serializers.ModelSerializer):
     """
     Serializer untuk input / edit aset oleh Admin Aset maupun pendaftaran mandiri unit.
-    Tanggal Perolehan, Harga Perolehan, Rekomendasi Tindakan, dan Catatan Tambahan bersifat opsional.
+    Tanggal Perolehan & Nominal Perolehan hanya dapat diisi/diubah oleh Admin Aset.
     """
     kode_aset = serializers.CharField(required=False, allow_blank=True)
     bulan_perolehan = serializers.DateField(required=False, allow_null=True)
     harga_perolehan = serializers.DecimalField(max_digits=15, decimal_places=2, required=False, allow_null=True)
+    garansi_mulai = serializers.DateField(required=False, allow_null=True)
+    garansi_berakhir = serializers.DateField(required=False, allow_null=True)
+    garansi_penyedia = serializers.CharField(required=False, allow_blank=True, default='')
     rekomendasi_tindakan = serializers.CharField(required=False, allow_blank=True, default='')
     catatan = serializers.CharField(required=False, allow_blank=True, default='')
 
@@ -265,6 +401,7 @@ class AsetInputSerializer(serializers.ModelSerializer):
             'unit', 'ruangan', 'lokasi_teks',
             'status_kelayakan', 'status_aset', 'status_kepemilikan',
             'tahun_pembuatan', 'bulan_perolehan', 'harga_perolehan',
+            'garansi_mulai', 'garansi_berakhir', 'garansi_penyedia',
             'kelompok', 'masa_manfaat_bulan',
             'rekomendasi_tindakan', 'catatan', 'foto', 'foto_awal', 'foto_terkini',
             'status_verifikasi', 'catatan_verifikasi',
@@ -272,17 +409,11 @@ class AsetInputSerializer(serializers.ModelSerializer):
         read_only_fields = ['status_verifikasi', 'catatan_verifikasi']
 
     def to_internal_value(self, data):
-        nullable_fields = ('bulan_perolehan', 'harga_perolehan', 'kelompok', 'masa_manfaat_bulan', 'tahun_pembuatan', 'ruangan')
-        if hasattr(data, 'copy'):
-            mutable = data.copy()
-        else:
-            mutable = dict(data)
-        for field in nullable_fields:
-            if field in mutable:
-                val = mutable.get(field)
-                if isinstance(val, str) and not val.strip():
-                    mutable[field] = None
-        return super().to_internal_value(mutable)
+        nullable_fields = (
+            'bulan_perolehan', 'harga_perolehan', 'kelompok', 'masa_manfaat_bulan',
+            'tahun_pembuatan', 'ruangan', 'garansi_mulai', 'garansi_berakhir',
+        )
+        return super().to_internal_value(_normalize_nullable_fields(data, nullable_fields))
 
     def validate(self, data):
         errors = {}
@@ -294,8 +425,18 @@ class AsetInputSerializer(serializers.ModelSerializer):
             or (self.instance is not None and self.instance.status_verifikasi == 'terverifikasi')
         )
 
+        # Tanggal & nominal perolehan (serta kode manual saat edit) hanya boleh diubah Admin Aset
+        if not is_admin:
+            if self.instance:
+                data['bulan_perolehan'] = self.instance.bulan_perolehan
+                data['harga_perolehan'] = self.instance.harga_perolehan
+                data.pop('kode_aset', None)
+            else:
+                data['bulan_perolehan'] = None
+                data['harga_perolehan'] = Decimal('0')
+
         # 1. Validasi Kolom Mandatori (KECUALI nomor_seri, nomor_registrasi, foto_terkini, kode_aset,
-        # tanggal/harga perolehan yang sementara dinonaktifkan, rekomendasi_tindakan, catatan,
+        # tanggal/harga perolehan yang khusus diisi Admin Aset & opsional, rekomendasi_tindakan, catatan,
         # serta ruangan yang boleh kosong saat unit mengajukan ruangan baru)
         required_fields = {
             'jenis': 'Jenis barang',
@@ -386,6 +527,11 @@ class AsetInputSerializer(serializers.ModelSerializer):
                     existing = combo_qs.first()
                     errors['deskripsi'] = f'Peringatan Duplikasi: Aset serupa "{deskripsi}" ({merk}) di unit/ruangan ini sudah terdaftar ({existing.kode_aset}). Mohon pastikan kembali atau cantumkan nomor seri unik untuk membedakan.'
 
+        garansi_mulai = data.get('garansi_mulai', getattr(self.instance, 'garansi_mulai', None) if self.instance else None)
+        garansi_berakhir = data.get('garansi_berakhir', getattr(self.instance, 'garansi_berakhir', None) if self.instance else None)
+        if garansi_mulai and garansi_berakhir and garansi_berakhir < garansi_mulai:
+            errors['garansi_berakhir'] = 'Tanggal berakhir garansi tidak boleh lebih awal dari tanggal mulai garansi.'
+
         if errors:
             raise serializers.ValidationError(errors)
 
@@ -402,10 +548,7 @@ class AsetInputSerializer(serializers.ModelSerializer):
 
         # Status kelengkapan data
         bulan_perolehan = data.get('bulan_perolehan', getattr(self.instance, 'bulan_perolehan', None) if self.instance else None)
-        if not harga or harga <= 0 or not bulan_perolehan:
-            data['status_data'] = 'belum_lengkap'
-        else:
-            data['status_data'] = 'lengkap'
+        data['status_data'] = compute_aset_status_data(harga, bulan_perolehan)
 
         return data
 
@@ -450,43 +593,73 @@ class AsetInputSerializer(serializers.ModelSerializer):
         if user and user.is_authenticated:
             validated_data['updated_by'] = user
 
-        # Deteksi mutasi unit atau ruangan
+        # Deteksi mutasi unit, ruangan, jenis, tanggal perolehan & kode aset lama
         unit_lama = instance.unit
         ruangan_lama_nama = instance.lokasi_teks
         kelayakan_lama = instance.status_kelayakan
+        jenis_lama = instance.jenis
+        bulan_perolehan_lama = instance.bulan_perolehan
+        kode_aset_lama = (instance.kode_aset or '').strip()
+
+        explicit_kode = (validated_data.get('kode_aset') or '').strip() if 'kode_aset' in validated_data else None
+        if 'kode_aset' in validated_data and not explicit_kode:
+            validated_data.pop('kode_aset')
+        kode_overridden = bool(explicit_kode and explicit_kode != kode_aset_lama)
 
         unit_baru = validated_data.get('unit', unit_lama)
         ruangan_baru = validated_data.get('ruangan', instance.ruangan)
         lokasi_teks_baru = validated_data.get('lokasi_teks', instance.lokasi_teks)
         kelayakan_baru = validated_data.get('status_kelayakan', kelayakan_lama)
 
-        aset = super().update(instance, validated_data)
+        with transaction.atomic():
+            aset = super().update(instance, validated_data)
 
-        # Catat mutasi jika unit atau ruangan berubah
-        if unit_baru != unit_lama or lokasi_teks_baru != ruangan_lama_nama:
-            AsetRiwayat.objects.create(
-                aset=aset,
-                aksi='mutasi_ruangan',
-                unit_lama=unit_lama.nama if unit_lama else '',
-                unit_baru=unit_baru.nama if unit_baru else '',
-                ruangan_lama=ruangan_lama_nama,
-                ruangan_baru=lokasi_teks_baru or (ruangan_baru.nama if ruangan_baru else ''),
-                status_kelayakan_lama=kelayakan_lama,
-                status_kelayakan_baru=kelayakan_baru,
-                catatan='Mutasi lokasi aset diperbarui.',
-                dilakukan_oleh=user,
+            kode_changed, old_kode, new_kode = (
+                (False, aset.kode_aset, aset.kode_aset)
+                if kode_overridden
+                else sync_kode_aset_for_asset_change(
+                    aset,
+                    jenis_lama=jenis_lama,
+                    bulan_perolehan_lama=bulan_perolehan_lama,
+                )
             )
 
-        # Catat kelayakan jika berubah
-        if kelayakan_baru != kelayakan_lama:
-            AsetRiwayat.objects.create(
-                aset=aset,
-                aksi='perubahan_kelayakan',
-                status_kelayakan_lama=kelayakan_lama,
-                status_kelayakan_baru=kelayakan_baru,
-                catatan='Status kelayakan diubah.',
-                dilakukan_oleh=user,
-            )
+            # Catat mutasi jika unit atau ruangan berubah
+            if unit_baru != unit_lama or lokasi_teks_baru != ruangan_lama_nama:
+                AsetRiwayat.objects.create(
+                    aset=aset,
+                    aksi='mutasi_ruangan',
+                    unit_lama=unit_lama.nama if unit_lama else '',
+                    unit_baru=unit_baru.nama if unit_baru else '',
+                    ruangan_lama=ruangan_lama_nama,
+                    ruangan_baru=lokasi_teks_baru or (ruangan_baru.nama if ruangan_baru else ''),
+                    status_kelayakan_lama=kelayakan_lama,
+                    status_kelayakan_baru=kelayakan_baru,
+                    catatan='Mutasi lokasi aset diperbarui.',
+                    dilakukan_oleh=user,
+                )
+
+            # Catat kelayakan jika berubah
+            if kelayakan_baru != kelayakan_lama:
+                AsetRiwayat.objects.create(
+                    aset=aset,
+                    aksi='perubahan_kelayakan',
+                    status_kelayakan_lama=kelayakan_lama,
+                    status_kelayakan_baru=kelayakan_baru,
+                    catatan='Status kelayakan diubah.',
+                    dilakukan_oleh=user,
+                )
+
+            # Catat perubahan kode aset otomatis jika tahun perolehan / jenis barang berubah
+            if kode_changed:
+                AsetRiwayat.objects.create(
+                    aset=aset,
+                    aksi='update_data',
+                    status_kelayakan_lama=kelayakan_lama,
+                    status_kelayakan_baru=kelayakan_baru,
+                    catatan=f'Kode aset otomatis diperbarui dari {old_kode} menjadi {new_kode} karena perubahan tahun perolehan / jenis barang.',
+                    dilakukan_oleh=user,
+                )
 
         return aset
 
@@ -499,6 +672,23 @@ class AsetKelayakanUpdateSerializer(serializers.Serializer):
     rekomendasi_tindakan = serializers.CharField(required=False, allow_blank=True)
     catatan = serializers.CharField(required=False, allow_blank=True)
     foto = serializers.ImageField(required=False, allow_null=True)
+
+
+class AsetVerifikasiFinanceSerializer(serializers.Serializer):
+    """Validasi opsional tanggal & nominal perolehan saat Admin Aset memverifikasi aset."""
+    bulan_perolehan = serializers.DateField(required=False, allow_null=True)
+    harga_perolehan = serializers.DecimalField(
+        max_digits=15,
+        decimal_places=2,
+        required=False,
+        allow_null=True,
+        min_value=Decimal('0'),
+    )
+
+    def to_internal_value(self, data):
+        return super().to_internal_value(
+            _normalize_nullable_fields(data, ('bulan_perolehan', 'harga_perolehan'))
+        )
 
 
 
@@ -672,5 +862,581 @@ class AsetTeknisiSerializer(serializers.ModelSerializer):
         model = AsetTeknisi
         fields = ['id', 'nama', 'kategori', 'kategori_label', 'user', 'user_username', 'is_active', 'created_at', 'updated_at']
         read_only_fields = ['id', 'created_at', 'updated_at']
+
+
+ALLOWED_DOKUMEN_EXTS = {'pdf', 'jpg', 'jpeg', 'png', 'webp', 'doc', 'docx', 'xls', 'xlsx'}
+MAX_DOKUMEN_BYTES = 10 * 1024 * 1024
+
+
+def _validate_aset_attachment(file_obj):
+    if not file_obj:
+        return file_obj
+    ext = os.path.splitext(getattr(file_obj, 'name', '') or '')[1].lstrip('.').lower()
+    if ext not in ALLOWED_DOKUMEN_EXTS:
+        raise serializers.ValidationError(
+            f'Format file ".{ext or "?"}" tidak didukung. Gunakan PDF, gambar (JPG/PNG/WEBP), Word, atau Excel.'
+        )
+    if getattr(file_obj, 'size', 0) > MAX_DOKUMEN_BYTES:
+        raise serializers.ValidationError('Ukuran file maksimal 10 MB.')
+    return file_obj
+
+
+class AsetDokumenSerializer(serializers.ModelSerializer):
+    aset_kode = serializers.CharField(source='aset.kode_aset', read_only=True)
+    aset_nama = serializers.CharField(source='aset.deskripsi', read_only=True)
+    kategori_label = serializers.CharField(source='get_kategori_display', read_only=True)
+    diunggah_oleh_nama = serializers.SerializerMethodField()
+    file_name = serializers.SerializerMethodField()
+    tanggal_dokumen = serializers.DateField(required=False, allow_null=True)
+    tanggal_berlaku_sampai = serializers.DateField(required=False, allow_null=True)
+
+    class Meta:
+        model = AsetDokumen
+        fields = [
+            'id', 'aset', 'aset_kode', 'aset_nama',
+            'kategori', 'kategori_label', 'judul', 'nomor_dokumen',
+            'tanggal_dokumen', 'tanggal_berlaku_sampai',
+            'file', 'file_name', 'catatan',
+            'diunggah_oleh', 'diunggah_oleh_nama', 'created_at',
+        ]
+        read_only_fields = ['id', 'diunggah_oleh', 'diunggah_oleh_nama', 'created_at']
+
+    def to_internal_value(self, data):
+        return super().to_internal_value(
+            _normalize_nullable_fields(data, ('tanggal_dokumen', 'tanggal_berlaku_sampai'))
+        )
+
+    def get_diunggah_oleh_nama(self, obj):
+        return _display_user_name(obj.diunggah_oleh)
+
+    def get_file_name(self, obj):
+        if obj.file and obj.file.name:
+            return os.path.basename(obj.file.name)
+        return ''
+
+    def validate_file(self, value):
+        return _validate_aset_attachment(value)
+
+    def validate(self, data):
+        tgl_dok = data.get('tanggal_dokumen', getattr(self.instance, 'tanggal_dokumen', None) if self.instance else None)
+        tgl_exp = data.get('tanggal_berlaku_sampai', getattr(self.instance, 'tanggal_berlaku_sampai', None) if self.instance else None)
+        if tgl_dok and tgl_exp and tgl_exp < tgl_dok:
+            raise serializers.ValidationError({
+                'tanggal_berlaku_sampai': 'Tanggal berlaku sampai tidak boleh lebih awal dari tanggal dokumen.'
+            })
+        return data
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        if data.get('file'):
+            data['file'] = clean_media_url(data['file'])
+        return data
+
+
+class AsetPemeliharaanSerializer(serializers.ModelSerializer):
+    aset_kode = serializers.CharField(source='aset.kode_aset', read_only=True)
+    aset_nama = serializers.CharField(source='aset.deskripsi', read_only=True)
+    aset_unit_nama = serializers.CharField(source='aset.unit.nama', read_only=True)
+    aset_ruangan_nama = serializers.SerializerMethodField()
+    jenis_kegiatan_label = serializers.CharField(source='get_jenis_kegiatan_display', read_only=True)
+    status_label = serializers.CharField(source='get_status_display', read_only=True)
+    hasil_label = serializers.CharField(source='get_hasil_display', read_only=True)
+    dibuat_oleh_nama = serializers.SerializerMethodField()
+    diselesaikan_oleh_nama = serializers.SerializerMethodField()
+    status_jatuh_tempo = serializers.SerializerMethodField()
+    sisa_hari = serializers.SerializerMethodField()
+    tanggal_pelaksanaan = serializers.DateField(required=False, allow_null=True)
+    tanggal_berikutnya = serializers.DateField(required=False, allow_null=True)
+
+    class Meta:
+        model = AsetPemeliharaan
+        fields = [
+            'id', 'aset', 'aset_kode', 'aset_nama', 'aset_unit_nama', 'aset_ruangan_nama',
+            'nomor_jadwal', 'jenis_kegiatan', 'jenis_kegiatan_label', 'judul',
+            'interval_bulan', 'tanggal_jadwal', 'tanggal_pelaksanaan', 'tanggal_berikutnya',
+            'status', 'status_label', 'hasil', 'hasil_label',
+            'pelaksana', 'nomor_sertifikat', 'biaya', 'catatan', 'lampiran',
+            'status_jatuh_tempo', 'sisa_hari',
+            'dibuat_oleh', 'dibuat_oleh_nama', 'diselesaikan_oleh', 'diselesaikan_oleh_nama',
+            'created_at', 'updated_at',
+        ]
+        read_only_fields = [
+            'id', 'nomor_jadwal', 'dibuat_oleh', 'dibuat_oleh_nama',
+            'diselesaikan_oleh', 'diselesaikan_oleh_nama', 'created_at', 'updated_at',
+        ]
+
+    def to_internal_value(self, data):
+        return super().to_internal_value(
+            _normalize_nullable_fields(data, ('tanggal_pelaksanaan', 'tanggal_berikutnya', 'biaya'))
+        )
+
+    def get_aset_ruangan_nama(self, obj):
+        if obj.aset.ruangan:
+            return obj.aset.ruangan.nama
+        return obj.aset.lokasi_teks or ''
+
+    def get_dibuat_oleh_nama(self, obj):
+        return _display_user_name(obj.dibuat_oleh)
+
+    def get_diselesaikan_oleh_nama(self, obj):
+        return _display_user_name(obj.diselesaikan_oleh)
+
+    def get_sisa_hari(self, obj):
+        if not obj.tanggal_jadwal or obj.status in ('selesai', 'dibatalkan'):
+            return None
+        return (obj.tanggal_jadwal - timezone.now().date()).days
+
+    def get_status_jatuh_tempo(self, obj):
+        if obj.status == 'selesai':
+            return 'selesai'
+        if obj.status == 'dibatalkan':
+            return 'dibatalkan'
+        if not obj.tanggal_jadwal:
+            return 'terjadwal'
+        diff = (obj.tanggal_jadwal - timezone.now().date()).days
+        if diff < 0:
+            return 'terlambat'
+        if diff <= 30:
+            return 'segera'
+        return 'terjadwal'
+
+    def validate_lampiran(self, value):
+        return _validate_aset_attachment(value)
+
+    def validate(self, data):
+        aset_obj = data.get('aset', getattr(self.instance, 'aset', None))
+        if self.instance is None and aset_obj and aset_obj.status_verifikasi != 'terverifikasi':
+            raise serializers.ValidationError({
+                'aset': 'Aset harus terverifikasi terlebih dahulu sebelum dijadwalkan pemeliharaan / kalibrasi.'
+            })
+        if data.get('biaya') is None:
+            data['biaya'] = Decimal('0')
+        elif Decimal(str(data['biaya'])) < 0:
+            raise serializers.ValidationError({'biaya': 'Biaya tidak boleh bernilai negatif.'})
+        return data
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        request = self.context.get('request')
+        user = request.user if request else None
+        if not is_financial_viewer(user):
+            data['biaya'] = None
+        if data.get('lampiran'):
+            data['lampiran'] = clean_media_url(data['lampiran'])
+        return data
+
+
+class AsetPemeliharaanSelesaiSerializer(serializers.Serializer):
+    tanggal_pelaksanaan = serializers.DateField(required=False, allow_null=True)
+    hasil = serializers.ChoiceField(choices=AsetPemeliharaan.HASIL_CHOICES)
+    pelaksana = serializers.CharField(required=False, allow_blank=True, default='')
+    nomor_sertifikat = serializers.CharField(required=False, allow_blank=True, default='')
+    biaya = serializers.DecimalField(max_digits=15, decimal_places=2, required=False, allow_null=True, min_value=Decimal('0'))
+    catatan = serializers.CharField(required=False, allow_blank=True, default='')
+    lampiran = serializers.FileField(required=False, allow_null=True)
+    buat_jadwal_berikutnya = serializers.BooleanField(required=False, default=True)
+    simpan_ke_dokumen = serializers.BooleanField(required=False, default=True)
+
+    def to_internal_value(self, data):
+        return super().to_internal_value(
+            _normalize_nullable_fields(data, ('tanggal_pelaksanaan', 'biaya'))
+        )
+
+    def validate_lampiran(self, value):
+        return _validate_aset_attachment(value)
+
+
+class AsetMutasiSerializer(serializers.ModelSerializer):
+    aset_kode = serializers.CharField(source='aset.kode_aset', read_only=True)
+    aset_nama = serializers.CharField(source='aset.deskripsi', read_only=True)
+    aset_merk = serializers.CharField(source='aset.merk', read_only=True)
+    aset_spesifikasi = serializers.CharField(source='aset.spesifikasi', read_only=True)
+    aset_nomor_seri = serializers.CharField(source='aset.nomor_seri', read_only=True)
+    unit_asal_nama = serializers.CharField(source='unit_asal.nama', read_only=True)
+    ruangan_asal_nama = serializers.CharField(source='ruangan_asal.nama', read_only=True, default=None)
+    unit_tujuan_nama = serializers.CharField(source='unit_tujuan.nama', read_only=True)
+    ruangan_tujuan_nama = serializers.CharField(source='ruangan_tujuan.nama', read_only=True, default=None)
+    status_label = serializers.CharField(source='get_status_display', read_only=True)
+    kondisi_saat_mutasi_label = serializers.CharField(source='get_kondisi_saat_mutasi_display', read_only=True)
+    kondisi_saat_mutasi_pedoman = serializers.SerializerMethodField()
+    diajukan_oleh_nama = serializers.SerializerMethodField()
+    disetujui_oleh_nama = serializers.SerializerMethodField()
+    diserahkan_oleh_nama = serializers.SerializerMethodField()
+    ruangan_tujuan = serializers.PrimaryKeyRelatedField(
+        queryset=AsetRuangan.objects.all(),
+        required=False,
+        allow_null=True,
+    )
+
+    class Meta:
+        model = AsetMutasi
+        fields = [
+            'id', 'nomor_mutasi', 'aset', 'aset_kode', 'aset_nama', 'aset_merk', 'aset_spesifikasi', 'aset_nomor_seri',
+            'unit_asal', 'unit_asal_nama', 'ruangan_asal', 'ruangan_asal_nama', 'lokasi_asal',
+            'unit_tujuan', 'unit_tujuan_nama', 'ruangan_tujuan', 'ruangan_tujuan_nama', 'lokasi_tujuan',
+            'tanggal_pengajuan', 'tanggal_serah_terima', 'alasan_mutasi',
+            'penanggung_jawab_asal', 'penanggung_jawab_tujuan',
+            'kondisi_saat_mutasi', 'kondisi_saat_mutasi_label', 'kondisi_saat_mutasi_pedoman',
+            'status', 'status_label', 'catatan_persetujuan', 'foto_serah_terima',
+            'diajukan_oleh', 'diajukan_oleh_nama', 'disetujui_oleh', 'disetujui_oleh_nama', 'disetujui_at',
+            'diserahkan_oleh', 'diserahkan_oleh_nama', 'created_at', 'updated_at',
+        ]
+        read_only_fields = [
+            'id', 'nomor_mutasi', 'unit_asal', 'ruangan_asal', 'lokasi_asal',
+            'tanggal_serah_terima', 'kondisi_saat_mutasi', 'status', 'catatan_persetujuan',
+            'diajukan_oleh', 'disetujui_oleh', 'disetujui_at', 'diserahkan_oleh',
+            'created_at', 'updated_at',
+        ]
+
+    def to_internal_value(self, data):
+        return super().to_internal_value(
+            _normalize_nullable_fields(data, ('ruangan_tujuan', 'tanggal_pengajuan'))
+        )
+
+    def get_kondisi_saat_mutasi_pedoman(self, obj):
+        return map_kelayakan_to_kondisi_pedoman(obj.kondisi_saat_mutasi)
+
+    def get_diajukan_oleh_nama(self, obj):
+        return _display_user_name(obj.diajukan_oleh)
+
+    def get_disetujui_oleh_nama(self, obj):
+        return _display_user_name(obj.disetujui_oleh)
+
+    def get_diserahkan_oleh_nama(self, obj):
+        return _display_user_name(obj.diserahkan_oleh)
+
+    def validate(self, data):
+        aset_obj = data.get('aset', getattr(self.instance, 'aset', None))
+        unit_tujuan = data.get('unit_tujuan', getattr(self.instance, 'unit_tujuan', None))
+        ruangan_tujuan = data.get('ruangan_tujuan', getattr(self.instance, 'ruangan_tujuan', None))
+        lokasi_tujuan = (data.get('lokasi_tujuan') if 'lokasi_tujuan' in data else getattr(self.instance, 'lokasi_tujuan', '')) or ''
+
+        if self.instance is None and aset_obj:
+            if aset_obj.status_verifikasi != 'terverifikasi':
+                raise serializers.ValidationError({'aset': 'Aset harus terverifikasi sebelum diajukan mutasi.'})
+            if aset_obj.status_aset in ('dipinjamkan', 'afkir', 'hilang', 'dijual'):
+                raise serializers.ValidationError({'aset': f'Aset berstatus "{aset_obj.get_status_aset_display()}" tidak dapat dimutasi.'})
+            if AsetMutasi.objects.filter(aset=aset_obj, status__in=('menunggu_verifikasi', 'disetujui')).exists():
+                raise serializers.ValidationError({'aset': 'Aset ini masih memiliki pengajuan mutasi yang sedang diproses.'})
+
+        if ruangan_tujuan and unit_tujuan and ruangan_tujuan.unit_id != unit_tujuan.id:
+            raise serializers.ValidationError({'ruangan_tujuan': 'Ruangan tujuan harus berada pada unit tujuan yang dipilih.'})
+
+        if self.instance is None and aset_obj and unit_tujuan:
+            same_unit = unit_tujuan.id == aset_obj.unit_id
+            same_room = (ruangan_tujuan.id if ruangan_tujuan else None) == aset_obj.ruangan_id
+            same_text = lokasi_tujuan.strip() == (aset_obj.lokasi_teks or '').strip()
+            if same_unit and same_room and same_text:
+                raise serializers.ValidationError({'unit_tujuan': 'Tujuan mutasi tidak boleh identik dengan unit dan ruangan aset saat ini.'})
+
+        return data
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        if data.get('foto_serah_terima'):
+            data['foto_serah_terima'] = clean_media_url(data['foto_serah_terima'])
+        return data
+
+
+class AsetPeminjamanSerializer(serializers.ModelSerializer):
+    aset_kode = serializers.CharField(source='aset.kode_aset', read_only=True)
+    aset_nama = serializers.CharField(source='aset.deskripsi', read_only=True)
+    aset_merk = serializers.CharField(source='aset.merk', read_only=True)
+    aset_spesifikasi = serializers.CharField(source='aset.spesifikasi', read_only=True)
+    aset_nomor_seri = serializers.CharField(source='aset.nomor_seri', read_only=True)
+    unit_pemilik_nama = serializers.CharField(source='unit_pemilik.nama', read_only=True)
+    unit_peminjam_nama = serializers.CharField(source='unit_peminjam.nama', read_only=True, default=None)
+    peminjam_tipe_label = serializers.CharField(source='get_peminjam_tipe_display', read_only=True)
+    status_label = serializers.CharField(source='get_status_display', read_only=True)
+    kondisi_pinjam_label = serializers.CharField(source='get_kondisi_pinjam_display', read_only=True)
+    kondisi_pinjam_pedoman = serializers.SerializerMethodField()
+    kondisi_kembali_label = serializers.CharField(source='get_kondisi_kembali_display', read_only=True)
+    kondisi_kembali_pedoman = serializers.SerializerMethodField()
+    diajukan_oleh_nama = serializers.SerializerMethodField()
+    disetujui_oleh_nama = serializers.SerializerMethodField()
+    dikembalikan_oleh_nama = serializers.SerializerMethodField()
+    status_tempo = serializers.SerializerMethodField()
+    sisa_hari = serializers.SerializerMethodField()
+
+    class Meta:
+        model = AsetPeminjaman
+        fields = [
+            'id', 'nomor_peminjaman', 'aset', 'aset_kode', 'aset_nama', 'aset_merk', 'aset_spesifikasi', 'aset_nomor_seri',
+            'unit_pemilik', 'unit_pemilik_nama', 'peminjam_tipe', 'peminjam_tipe_label',
+            'unit_peminjam', 'unit_peminjam_nama', 'nama_peminjam', 'kontak_peminjam', 'keperluan',
+            'tanggal_pinjam', 'tanggal_rencana_kembali', 'tanggal_kembali_aktual',
+            'kondisi_pinjam', 'kondisi_pinjam_label', 'kondisi_pinjam_pedoman',
+            'kondisi_kembali', 'kondisi_kembali_label', 'kondisi_kembali_pedoman',
+            'status', 'status_label', 'catatan_persetujuan', 'catatan_kembali',
+            'foto_pinjam', 'foto_kembali', 'status_tempo', 'sisa_hari',
+            'diajukan_oleh', 'diajukan_oleh_nama', 'disetujui_oleh', 'disetujui_oleh_nama', 'disetujui_at',
+            'dikembalikan_oleh', 'dikembalikan_oleh_nama', 'created_at', 'updated_at',
+        ]
+        read_only_fields = [
+            'id', 'nomor_peminjaman', 'unit_pemilik', 'tanggal_kembali_aktual',
+            'kondisi_pinjam', 'kondisi_kembali', 'status', 'catatan_persetujuan', 'catatan_kembali',
+            'diajukan_oleh', 'disetujui_oleh', 'disetujui_at', 'dikembalikan_oleh',
+            'created_at', 'updated_at',
+        ]
+
+    def to_internal_value(self, data):
+        return super().to_internal_value(
+            _normalize_nullable_fields(data, ('unit_peminjam', 'tanggal_pinjam'))
+        )
+
+    def get_kondisi_pinjam_pedoman(self, obj):
+        return map_kelayakan_to_kondisi_pedoman(obj.kondisi_pinjam)
+
+    def get_kondisi_kembali_pedoman(self, obj):
+        return map_kelayakan_to_kondisi_pedoman(obj.kondisi_kembali) if obj.kondisi_kembali else ''
+
+    def get_diajukan_oleh_nama(self, obj):
+        return _display_user_name(obj.diajukan_oleh)
+
+    def get_disetujui_oleh_nama(self, obj):
+        return _display_user_name(obj.disetujui_oleh)
+
+    def get_dikembalikan_oleh_nama(self, obj):
+        return _display_user_name(obj.dikembalikan_oleh)
+
+    def get_sisa_hari(self, obj):
+        if obj.status != 'dipinjam' or not obj.tanggal_rencana_kembali:
+            return None
+        return (obj.tanggal_rencana_kembali - timezone.now().date()).days
+
+    def get_status_tempo(self, obj):
+        if obj.status in ('dikembalikan', 'ditolak', 'dibatalkan'):
+            return 'selesai'
+        if obj.status == 'menunggu_persetujuan':
+            return 'menunggu'
+        if not obj.tanggal_rencana_kembali:
+            return 'dipinjam'
+        diff = (obj.tanggal_rencana_kembali - timezone.now().date()).days
+        if diff < 0:
+            return 'terlambat'
+        if diff <= 3:
+            return 'segera'
+        return 'dipinjam'
+
+    def validate(self, data):
+        aset_obj = data.get('aset', getattr(self.instance, 'aset', None))
+        if self.instance is None and aset_obj:
+            if aset_obj.status_verifikasi != 'terverifikasi':
+                raise serializers.ValidationError({'aset': 'Aset harus terverifikasi sebelum dipinjam.'})
+            if aset_obj.status_aset != 'aktif':
+                raise serializers.ValidationError({'aset': f'Hanya aset berstatus Aktif yang dapat dipinjam (saat ini: {aset_obj.get_status_aset_display()}).'})
+            if AsetPeminjaman.objects.filter(aset=aset_obj, status__in=('menunggu_persetujuan', 'dipinjam')).exists():
+                raise serializers.ValidationError({'aset': 'Aset ini masih memiliki pengajuan atau peminjaman aktif.'})
+
+        tgl_pinjam = data.get('tanggal_pinjam') or getattr(self.instance, 'tanggal_pinjam', None) or timezone.now().date()
+        tgl_kembali = data.get('tanggal_rencana_kembali', getattr(self.instance, 'tanggal_rencana_kembali', None))
+        if tgl_pinjam and tgl_kembali and tgl_kembali < tgl_pinjam:
+            raise serializers.ValidationError({'tanggal_rencana_kembali': 'Tanggal rencana kembali tidak boleh lebih awal dari tanggal pinjam.'})
+
+        tipe = data.get('peminjam_tipe', getattr(self.instance, 'peminjam_tipe', 'internal'))
+        unit_peminjam = data.get('unit_peminjam', getattr(self.instance, 'unit_peminjam', None))
+        if tipe == 'internal' and not unit_peminjam:
+            raise serializers.ValidationError({'unit_peminjam': 'Unit peminjam wajib dipilih untuk peminjaman internal.'})
+        if tipe == 'eksternal':
+            data['unit_peminjam'] = None
+
+        return data
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        for k in ('foto_pinjam', 'foto_kembali'):
+            if data.get(k):
+                data[k] = clean_media_url(data[k])
+        return data
+
+
+class AsetPeminjamanKembaliSerializer(serializers.Serializer):
+    tanggal_kembali_aktual = serializers.DateField(required=False, allow_null=True)
+    kondisi_kembali = serializers.ChoiceField(choices=Aset.STATUS_KELAYAKAN_CHOICES)
+    catatan_kembali = serializers.CharField(required=False, allow_blank=True, default='')
+    foto_kembali = serializers.FileField(required=False, allow_null=True)
+
+    def to_internal_value(self, data):
+        return super().to_internal_value(
+            _normalize_nullable_fields(data, ('tanggal_kembali_aktual',))
+        )
+
+    def validate_foto_kembali(self, value):
+        return _validate_aset_attachment(value)
+
+
+class AsetPenghapusanSerializer(serializers.ModelSerializer):
+    aset_kode = serializers.CharField(source='aset.kode_aset', read_only=True)
+    aset_nama = serializers.CharField(source='aset.deskripsi', read_only=True)
+    aset_merk = serializers.CharField(source='aset.merk', read_only=True)
+    aset_spesifikasi = serializers.CharField(source='aset.spesifikasi', read_only=True)
+    aset_nomor_seri = serializers.CharField(source='aset.nomor_seri', read_only=True)
+    aset_unit_id = serializers.IntegerField(source='aset.unit_id', read_only=True)
+    aset_unit_nama = serializers.CharField(source='aset.unit.nama', read_only=True, default=None)
+    aset_lokasi = serializers.SerializerMethodField()
+    aset_kategori_kode = serializers.CharField(source='aset.jenis.kategori.kode', read_only=True, default=None)
+    aset_kategori_nama = serializers.CharField(source='aset.jenis.kategori.nama', read_only=True, default=None)
+
+    alasan_label = serializers.CharField(source='get_alasan_display', read_only=True)
+    metode_label = serializers.CharField(source='get_metode_penghapusan_display', read_only=True)
+    status_label = serializers.CharField(source='get_status_display', read_only=True)
+    kondisi_saat_usulan_label = serializers.CharField(source='get_kondisi_saat_usulan_display', read_only=True)
+    kondisi_saat_usulan_pedoman = serializers.SerializerMethodField()
+
+    diajukan_oleh_nama = serializers.SerializerMethodField()
+    dinilai_oleh_nama = serializers.SerializerMethodField()
+    disetujui_oleh_nama = serializers.SerializerMethodField()
+    dieksekusi_oleh_nama = serializers.SerializerMethodField()
+
+    class Meta:
+        model = AsetPenghapusan
+        fields = [
+            'id', 'nomor_penghapusan', 'aset',
+            'aset_kode', 'aset_nama', 'aset_merk', 'aset_spesifikasi', 'aset_nomor_seri',
+            'aset_unit_id', 'aset_unit_nama', 'aset_lokasi',
+            'aset_kategori_kode', 'aset_kategori_nama',
+            'tanggal_usulan', 'alasan', 'alasan_label', 'uraian_alasan',
+            'metode_penghapusan', 'metode_label', 'perlu_limbah_b3',
+            'kondisi_saat_usulan', 'kondisi_saat_usulan_label', 'kondisi_saat_usulan_pedoman',
+            'harga_perolehan_snapshot', 'akumulasi_penyusutan_snapshot', 'nilai_buku_snapshot',
+            'tim_penilai', 'tanggal_penilaian', 'nilai_taksiran', 'catatan_penilaian', 'catatan_limbah_b3',
+            'nomor_sk_persetujuan', 'nama_penyetuju', 'tanggal_persetujuan', 'catatan_persetujuan',
+            'tanggal_pelaksanaan', 'pelaksana_penghapusan', 'nomor_manifest_b3',
+            'nilai_hasil_pelepasan', 'catatan_pelaksanaan', 'dokumen_bukti',
+            'status', 'status_label',
+            'diajukan_oleh', 'diajukan_oleh_nama',
+            'dinilai_oleh', 'dinilai_oleh_nama',
+            'disetujui_oleh', 'disetujui_oleh_nama',
+            'dieksekusi_oleh', 'dieksekusi_oleh_nama',
+            'created_at', 'updated_at',
+        ]
+        read_only_fields = [
+            'id', 'nomor_penghapusan', 'kondisi_saat_usulan',
+            'harga_perolehan_snapshot', 'akumulasi_penyusutan_snapshot', 'nilai_buku_snapshot',
+            'tim_penilai', 'tanggal_penilaian', 'nilai_taksiran', 'catatan_penilaian', 'catatan_limbah_b3',
+            'nomor_sk_persetujuan', 'nama_penyetuju', 'tanggal_persetujuan', 'catatan_persetujuan',
+            'tanggal_pelaksanaan', 'pelaksana_penghapusan', 'nomor_manifest_b3',
+            'nilai_hasil_pelepasan', 'catatan_pelaksanaan', 'dokumen_bukti',
+            'status', 'diajukan_oleh', 'dinilai_oleh', 'disetujui_oleh', 'dieksekusi_oleh',
+            'created_at', 'updated_at',
+        ]
+
+    def to_internal_value(self, data):
+        return super().to_internal_value(
+            _normalize_nullable_fields(data, ('tanggal_usulan',))
+        )
+
+    def get_aset_lokasi(self, obj):
+        a = obj.aset
+        return a.ruangan.nama if a.ruangan else (a.lokasi_teks or '')
+
+    def get_kondisi_saat_usulan_pedoman(self, obj):
+        return map_kelayakan_to_kondisi_pedoman(obj.kondisi_saat_usulan)
+
+    def get_diajukan_oleh_nama(self, obj):
+        return _display_user_name(obj.diajukan_oleh)
+
+    def get_dinilai_oleh_nama(self, obj):
+        return _display_user_name(obj.dinilai_oleh)
+
+    def get_disetujui_oleh_nama(self, obj):
+        return _display_user_name(obj.disetujui_oleh)
+
+    def get_dieksekusi_oleh_nama(self, obj):
+        return _display_user_name(obj.dieksekusi_oleh)
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        request = self.context.get('request')
+        user = getattr(request, 'user', None)
+        if not is_financial_viewer(user):
+            for field in (
+                'harga_perolehan_snapshot',
+                'akumulasi_penyusutan_snapshot',
+                'nilai_buku_snapshot',
+                'nilai_taksiran',
+                'nilai_hasil_pelepasan',
+            ):
+                data[field] = None
+        return data
+
+    def validate(self, data):
+        aset_obj = data.get('aset', getattr(self.instance, 'aset', None))
+        if self.instance is None and aset_obj:
+            if aset_obj.status_verifikasi != 'terverifikasi':
+                raise serializers.ValidationError({'aset': 'Aset harus terverifikasi sebelum diusulkan untuk penghapusan.'})
+            if aset_obj.status_aset in ('afkir', 'dijual'):
+                raise serializers.ValidationError({'aset': f'Aset berstatus "{aset_obj.get_status_aset_display()}" sudah dihapuskan/dilepas.'})
+            if aset_obj.status_aset == 'dipinjamkan' or AsetPeminjaman.objects.filter(aset=aset_obj, status='dipinjam').exists():
+                raise serializers.ValidationError({'aset': 'Aset yang sedang dipinjamkan harus dikembalikan terlebih dahulu sebelum diusulkan hapus.'})
+            if AsetPenghapusan.objects.filter(
+                aset=aset_obj,
+                status__in=('menunggu_penilaian', 'dinilai_tim', 'disetujui_direktur'),
+            ).exists():
+                raise serializers.ValidationError({'aset': 'Aset ini sudah memiliki usulan penghapusan yang sedang diproses.'})
+        return data
+
+
+class AsetPenghapusanNilaiSerializer(serializers.Serializer):
+    tim_penilai = serializers.CharField(required=False, allow_blank=True, default='')
+    tanggal_penilaian = serializers.DateField(required=False, allow_null=True)
+    metode_penghapusan = serializers.ChoiceField(choices=AsetPenghapusan.METODE_CHOICES, required=False)
+    perlu_limbah_b3 = serializers.BooleanField(required=False)
+    nilai_taksiran = serializers.DecimalField(
+        max_digits=15, decimal_places=2, required=False, allow_null=True, min_value=Decimal('0')
+    )
+    catatan_penilaian = serializers.CharField(required=False, allow_blank=True, default='')
+    catatan_limbah_b3 = serializers.CharField(required=False, allow_blank=True, default='')
+
+    def to_internal_value(self, data):
+        return super().to_internal_value(
+            _normalize_nullable_fields(data, ('tanggal_penilaian', 'nilai_taksiran'))
+        )
+
+    def validate(self, data):
+        existing = self.context.get('penghapusan')
+        metode = data.get('metode_penghapusan') or (existing.metode_penghapusan if existing else '')
+        if 'perlu_limbah_b3' in data:
+            is_b3 = bool(data['perlu_limbah_b3']) or metode == 'limbah_b3'
+        else:
+            is_b3 = bool(existing and existing.perlu_limbah_b3) or metode == 'limbah_b3'
+        catatan_b3 = (data.get('catatan_limbah_b3') or '').strip()
+        if is_b3 and not catatan_b3:
+            raise serializers.ValidationError({
+                'catatan_limbah_b3': 'Catatan penanganan limbah B3 / keselamatan wajib diisi jika memerlukan prosedur B3.'
+            })
+        return data
+
+
+class AsetPenghapusanSetujuiSerializer(serializers.Serializer):
+    nomor_sk_persetujuan = serializers.CharField(required=False, allow_blank=True, default='')
+    nama_penyetuju = serializers.CharField(required=False, allow_blank=True, default='')
+    tanggal_persetujuan = serializers.DateField(required=False, allow_null=True)
+    catatan_persetujuan = serializers.CharField(required=False, allow_blank=True, default='')
+
+    def to_internal_value(self, data):
+        return super().to_internal_value(
+            _normalize_nullable_fields(data, ('tanggal_persetujuan',))
+        )
+
+
+class AsetPenghapusanEksekusiSerializer(serializers.Serializer):
+    tanggal_pelaksanaan = serializers.DateField(required=False, allow_null=True)
+    pelaksana_penghapusan = serializers.CharField(required=False, allow_blank=True, default='')
+    nomor_manifest_b3 = serializers.CharField(required=False, allow_blank=True, default='')
+    nilai_hasil_pelepasan = serializers.DecimalField(
+        max_digits=15, decimal_places=2, required=False, allow_null=True, min_value=Decimal('0')
+    )
+    catatan_pelaksanaan = serializers.CharField(required=False, allow_blank=True, default='')
+    dokumen_bukti = serializers.FileField(required=False, allow_null=True)
+    simpan_ke_dokumen = serializers.BooleanField(required=False, default=True)
+
+    def to_internal_value(self, data):
+        return super().to_internal_value(
+            _normalize_nullable_fields(data, ('tanggal_pelaksanaan', 'nilai_hasil_pelepasan'))
+        )
+
+    def validate_dokumen_bukti(self, value):
+        return _validate_aset_attachment(value)
 
 

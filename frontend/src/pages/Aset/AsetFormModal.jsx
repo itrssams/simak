@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useMemo } from 'react';
+import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { X, Plus, Save, Package, Sparkles, Loader2, Camera, Trash2, Lock, Image as ImageIcon } from 'lucide-react';
 import api from '../../api/axiosConfig';
@@ -7,64 +7,10 @@ import { useToast } from '../../context/ToastContext';
 import DateField from '../../components/DateField';
 import SearchableSelect from '../../components/SearchableSelect';
 import useBodyScrollLock from './useBodyScrollLock';
-import { isAsetManagerUser, getUserUnitId } from './asetPermissions';
+import { isAsetManagerUser, getUserUnitId, getAccessibleUnitIds } from './asetPermissions';
+import { formatRupiahDisplay, handleRupiahInputChange } from './asetFormat';
 import './Aset.css';
 import resolveMediaUrl from '../../utils/resolveMediaUrl';
-
-// Helper konversi angka ke format Rupiah Indonesia (Rp pemisah ribuan titik dan koma desimal)
-const formatRupiahDisplay = (val) => {
-    if (val === null || val === undefined || val === '') return '';
-    const clean = String(val).replace(/Rp\s?/i, '').trim();
-    if (!clean) return '';
-
-    let intRaw = '';
-    let decDigits = '';
-    let hasTrailingComma = false;
-
-    if (clean.includes(',')) {
-        const parts = clean.split(',');
-        intRaw = parts[0].replace(/\D/g, '');
-        decDigits = parts.slice(1).join('').replace(/\D/g, '').slice(0, 2);
-        hasTrailingComma = clean.endsWith(',');
-    } else if (clean.includes('.') && clean.split('.').length === 2 && clean.split('.')[1].length <= 2) {
-        // Format desimal backend, contoh '2500000.00' atau '750000.50'
-        const parts = clean.split('.');
-        intRaw = parts[0].replace(/\D/g, '');
-        decDigits = parts[1].replace(/\D/g, '').slice(0, 2);
-    } else {
-        intRaw = clean.replace(/\D/g, '');
-    }
-
-    if (!intRaw && !decDigits) return '';
-
-    const intFormatted = intRaw ? new Intl.NumberFormat('id-ID').format(Number(intRaw)) : '0';
-    let result = `Rp ${intFormatted}`;
-
-    if (hasTrailingComma && !decDigits) {
-        result += ',';
-    } else if (decDigits && decDigits !== '00') {
-        result += `,${decDigits}`;
-    }
-
-    return result;
-};
-
-// Helper parsing string Rupiah ke numeric string untuk disimpan ke database (e.g. '15000000' atau '15000000.50')
-const parseRupiahRaw = (displayStr) => {
-    if (!displayStr) return '';
-    const clean = String(displayStr).replace(/Rp\s?/i, '').trim();
-    if (!clean) return '';
-
-    let parts = clean.split(',');
-    let intPart = parts[0].replace(/\D/g, '');
-    let decPart = parts.length > 1 ? parts[1].replace(/\D/g, '').slice(0, 2) : '';
-
-    if (!intPart && !decPart) return '';
-    if (decPart && decPart !== '00') {
-        return `${intPart || '0'}.${decPart}`;
-    }
-    return intPart;
-};
 
 const KELAYAKAN_OPTIONS = [
     { value: 'A', label: 'Sangat Layak (A)', subtext: 'Kondisi prima, siap pakai penuh' },
@@ -76,8 +22,9 @@ const KELAYAKAN_OPTIONS = [
 
 const STATUS_ASET_OPTIONS = [
     { value: 'aktif', label: 'Aktif', subtext: 'Aset beroperasi di unit' },
+    { value: 'dipinjamkan', label: 'Dipinjamkan', subtext: 'Sedang dipinjamkan antarunit / pihak terkait' },
     { value: 'dalam_perbaikan', label: 'Dalam Perbaikan', subtext: 'Sedang ditangani teknisi' },
-    { value: 'tidak_digunakan', label: 'Tidak Digunakan', subtext: 'Standby / belum dimanfaatkan' },
+    { value: 'tidak_digunakan', label: 'Tidak Digunakan', subtext: 'Standby / dihentikan sementara' },
     { value: 'afkir', label: 'Afkir / Dihapuskan', subtext: 'Sudah tidak digunakan permanen' },
 ];
 
@@ -89,6 +36,74 @@ const KEPEMILIKAN_OPTIONS = [
 ];
 
 const UNLISTED_ROOM_VALUE = '__unlisted__';
+const AI_SUGGEST_DEBOUNCE_MS = 750;
+
+function escapeRegExp(str) {
+    return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function findBestJenisMatch(item, jenisList) {
+    if (!item || !Array.isArray(jenisList) || jenisList.length === 0) return null;
+
+    const itemKode = (item.kode || '').trim().toLowerCase();
+    const itemBaseKode = itemKode.split(/[_-]/)[0];
+    const itemNama = (item.nama || '').trim().toLowerCase();
+    const itemCleanNama = itemNama.replace(/\s*\([^)]*\)\s*/g, ' ').replace(/\s+/g, ' ').trim();
+    const itemKat = (item.kategori_kode || item.kategoriKode || '').trim().toLowerCase();
+
+    if (itemKode) {
+        const exactKode = jenisList.find(j => (j.kode || '').trim().toLowerCase() === itemKode);
+        if (exactKode) return exactKode;
+    }
+    if (itemBaseKode && itemBaseKode.length >= 2) {
+        const baseKodeMatches = jenisList.filter(j => (j.kode || '').trim().toLowerCase() === itemBaseKode);
+        if (baseKodeMatches.length === 1) return baseKodeMatches[0];
+        if (baseKodeMatches.length > 1 && itemKat) {
+            const katMatched = baseKodeMatches.find(j => (j.kategori_kode || '').toLowerCase() === itemKat);
+            if (katMatched) return katMatched;
+            return baseKodeMatches[0];
+        }
+    }
+    if (itemNama) {
+        const exactNama = jenisList.find(j => (j.nama || '').trim().toLowerCase() === itemNama);
+        if (exactNama) return exactNama;
+    }
+
+    let best = null;
+    let bestScore = 0;
+
+    for (const j of jenisList) {
+        const jNama = (j.nama || '').trim().toLowerCase();
+        if (!jNama || !itemNama) continue;
+
+        let score = 0;
+        const sameKat = itemKat && (j.kategori_kode || '').toLowerCase() === itemKat;
+
+        if (itemCleanNama && jNama === itemCleanNama) {
+            score = 90;
+        } else if (jNama.includes(itemNama) || (itemCleanNama.length >= 3 && jNama.includes(itemCleanNama))) {
+            score = 70 + Math.min(itemNama.length, 20);
+        } else if (jNama.length <= 3) {
+            const boundary = new RegExp(`\\b${escapeRegExp(jNama)}\\b`, 'i');
+            if (boundary.test(itemNama)) {
+                score = 65 + jNama.length;
+            }
+        } else if (itemNama.includes(jNama)) {
+            score = 60 + Math.min(jNama.length, 20);
+        }
+
+        if (score > 0 && sameKat) {
+            score += 15;
+        }
+
+        if (score > bestScore) {
+            bestScore = score;
+            best = j;
+        }
+    }
+
+    return best;
+}
 
 export default function AsetFormModal({ isOpen, onClose, onSuccess, initialData = null }) {
     const { user } = useAuth();
@@ -96,7 +111,9 @@ export default function AsetFormModal({ isOpen, onClose, onSuccess, initialData 
     const isEdit = Boolean(initialData);
     const isAsetAdmin = isAsetManagerUser(user);
     const userUnitId = getUserUnitId(user);
-    const lockUnitToUser = !isAsetAdmin && Boolean(userUnitId);
+    const accessibleUnitIds = getAccessibleUnitIds(user);
+    const hasMultiUnitScope = accessibleUnitIds === null || accessibleUnitIds.length > 1;
+    const lockUnitToUser = !isAsetAdmin && !hasMultiUnitScope && Boolean(userUnitId);
 
     // Kunci scroll halaman belakang saat modal pendaftaran aset terbuka
     useBodyScrollLock(isOpen, onClose);
@@ -123,6 +140,9 @@ export default function AsetFormModal({ isOpen, onClose, onSuccess, initialData 
         status_kepemilikan: 'milik_sendiri',
         bulan_perolehan: '',
         harga_perolehan: '',
+        garansi_mulai: '',
+        garansi_berakhir: '',
+        garansi_penyedia: '',
         kelompok: '',
         masa_manfaat_bulan: '',
         rekomendasi_tindakan: '',
@@ -147,8 +167,19 @@ export default function AsetFormModal({ isOpen, onClose, onSuccess, initialData 
     const [aiEnabled, setAiEnabled] = useState(false);
     const [aiLoading, setAiLoading] = useState(false);
     const [aiSuggestions, setAiSuggestions] = useState([]);
+    const [aiSource, setAiSource] = useState('gemini_ai');
     const [showAiPopover, setShowAiPopover] = useState(false);
+    const [aiHighlightedIdx, setAiHighlightedIdx] = useState(-1);
+    const [autoKodePreview, setAutoKodePreview] = useState('');
+    const [previewKodeLoading, setPreviewKodeLoading] = useState(false);
+    const [manualKodeMode, setManualKodeMode] = useState(false);
     const aiPopoverRef = useRef(null);
+    const deskripsiInputRef = useRef(null);
+    const aiAbortRef = useRef(null);
+    const aiRequestSeqRef = useRef(0);
+    const aiCacheRef = useRef(new Map());
+    const suppressedAiQueryRef = useRef('');
+    const justEnabledAiRef = useRef(false);
 
     // Tutup popover rekomendasi AI saat klik di luar
     useEffect(() => {
@@ -182,12 +213,19 @@ export default function AsetFormModal({ isOpen, onClose, onSuccess, initialData 
                     status_kepemilikan: initialData.status_kepemilikan || 'milik_sendiri',
                     bulan_perolehan: initialData.bulan_perolehan || '',
                     harga_perolehan: initialData.harga_perolehan || '',
+                    garansi_mulai: initialData.garansi_mulai || '',
+                    garansi_berakhir: initialData.garansi_berakhir || '',
+                    garansi_penyedia: initialData.garansi_penyedia || '',
                     kelompok: initialData.kelompok || '',
                     masa_manfaat_bulan: initialData.masa_manfaat_bulan || '',
                     rekomendasi_tindakan: initialData.rekomendasi_tindakan || '',
                     catatan: initialData.catatan || '',
                 });
-                setHargaDisplay(formatRupiahDisplay(initialData.harga_perolehan));
+                setHargaDisplay(
+                    Number(initialData.harga_perolehan) > 0
+                        ? formatRupiahDisplay(initialData.harga_perolehan)
+                        : ''
+                );
                 setFotoAwalPreview(initialData.foto_awal || initialData.foto || null);
                 setFotoTerkiniPreview(initialData.foto_terkini || null);
             } else {
@@ -200,7 +238,7 @@ export default function AsetFormModal({ isOpen, onClose, onSuccess, initialData 
                     nomor_seri: '',
                     nomor_registrasi: '',
                     perlu_kalibrasi: false,
-                    unit: (!isAsetAdmin && userUnitId) ? String(userUnitId) : '',
+                    unit: (!isAsetAdmin && !hasMultiUnitScope && userUnitId) ? String(userUnitId) : '',
                     ruangan: '',
                     lokasi_teks: '',
                     status_kelayakan: 'A',
@@ -208,6 +246,9 @@ export default function AsetFormModal({ isOpen, onClose, onSuccess, initialData 
                     status_kepemilikan: 'milik_sendiri',
                     bulan_perolehan: '',
                     harga_perolehan: '',
+                    garansi_mulai: '',
+                    garansi_berakhir: '',
+                    garansi_penyedia: '',
                     kelompok: '',
                     masa_manfaat_bulan: '',
                     rekomendasi_tindakan: '',
@@ -223,10 +264,76 @@ export default function AsetFormModal({ isOpen, onClose, onSuccess, initialData 
             setNewRoomName('');
             setNewRoomFloor('');
             setAiEnabled(false);
+            setAiLoading(false);
             setShowAiPopover(false);
             setAiSuggestions([]);
+            setAiSource('gemini_ai');
+            setAiHighlightedIdx(-1);
+            suppressedAiQueryRef.current = '';
+            justEnabledAiRef.current = false;
+            aiAbortRef.current?.abort();
+            aiAbortRef.current = null;
+            aiRequestSeqRef.current += 1;
+            setAutoKodePreview('');
+            setPreviewKodeLoading(false);
+            setManualKodeMode(false);
         }
     }, [isOpen, initialData]);
+
+    const acqYearKey = isAsetAdmin ? (formData.bulan_perolehan || '') : '';
+    const editKodeInputsChanged = Boolean(
+        isEdit &&
+        initialData &&
+        (
+            String(formData.jenis || '') !== String(initialData.jenis || '') ||
+            (isAsetAdmin && (formData.bulan_perolehan || '') !== (initialData.bulan_perolehan || ''))
+        )
+    );
+
+    useEffect(() => {
+        if (!isOpen || manualKodeMode) return;
+        if (isEdit && !editKodeInputsChanged) {
+            setAutoKodePreview('');
+            setPreviewKodeLoading(false);
+            return;
+        }
+        if (!formData.jenis) {
+            setAutoKodePreview('');
+            setPreviewKodeLoading(false);
+            return;
+        }
+
+        let cancelled = false;
+        const loadPreviewKode = async () => {
+            setPreviewKodeLoading(true);
+            try {
+                const params = { jenis: formData.jenis };
+                if (isAsetAdmin && acqYearKey) {
+                    params.tahun = acqYearKey;
+                }
+                if (isEdit && initialData?.id) {
+                    params.exclude_id = initialData.id;
+                }
+                const res = await api.get('/aset/aset/preview-kode/', { params });
+                if (!cancelled) {
+                    setAutoKodePreview(res.data?.kode_aset || '');
+                }
+            } catch {
+                if (!cancelled) {
+                    setAutoKodePreview('');
+                }
+            } finally {
+                if (!cancelled) {
+                    setPreviewKodeLoading(false);
+                }
+            }
+        };
+
+        loadPreviewKode();
+        return () => {
+            cancelled = true;
+        };
+    }, [isOpen, isEdit, manualKodeMode, editKodeInputsChanged, initialData?.id, formData.jenis, acqYearKey, isAsetAdmin]);
 
     const loadMasterData = async () => {
         try {
@@ -274,15 +381,8 @@ export default function AsetFormModal({ isOpen, onClose, onSuccess, initialData 
 
     // Handler input Harga Perolehan dengan format Rupiah otomatis (Rp 1.000.000,00)
     const handleHargaChange = (e) => {
-        const inputVal = e.target.value;
-        if (!inputVal || inputVal === 'Rp' || inputVal === 'Rp ') {
-            setHargaDisplay('');
-            setFormData(prev => ({ ...prev, harga_perolehan: '' }));
-            return;
-        }
-        const formatted = formatRupiahDisplay(inputVal);
-        const raw = parseRupiahRaw(inputVal);
-        setHargaDisplay(formatted);
+        const { display, raw } = handleRupiahInputChange(e.target.value);
+        setHargaDisplay(display);
         setFormData(prev => ({ ...prev, harga_perolehan: raw }));
     };
 
@@ -348,56 +448,192 @@ export default function AsetFormModal({ isOpen, onClose, onSuccess, initialData 
         }
     };
 
-    // Hit API Bantuan AI Rekomendasi Alkes & Jenis Aset (HANYA saat diklik)
-    const fetchAiSuggestions = async () => {
-        const query = (formData.deskripsi || '').trim();
+    // Hit API Bantuan AI Rekomendasi Alkes & Jenis Aset otomatis saat mengetik
+    const fetchAiSuggestions = useCallback(async (rawQuery, { silent = true } = {}) => {
+        const query = (rawQuery ?? '').trim();
         if (query.length < 2) {
-            toast.info('Ketik nama barang / deskripsi (minimal 2 karakter), lalu klik tombol Bantuan AI / Cari AI.');
+            aiAbortRef.current?.abort();
+            aiAbortRef.current = null;
+            aiRequestSeqRef.current += 1;
+            setAiLoading(false);
+            setAiSuggestions([]);
+            setAiHighlightedIdx(-1);
+            setShowAiPopover(false);
+            if (!silent) {
+                toast.info('Ketik minimal 2 karakter pada Deskripsi / Nama untuk saran AI otomatis.');
+            }
             return;
         }
 
-        setAiLoading(true);
-        try {
-            const res = await api.get('/aset/jenis/suggest/', { params: { q: query } });
-            const results = res.data?.results || [];
-            if (results.length === 0) {
+        const cacheKey = query.toLowerCase();
+        const cached = aiCacheRef.current.get(cacheKey);
+        if (cached) {
+            aiAbortRef.current?.abort();
+            aiAbortRef.current = null;
+            aiRequestSeqRef.current += 1;
+            setAiLoading(false);
+            setAiSource(cached.source || 'gemini_ai');
+            setAiSuggestions(cached.results || []);
+            setAiHighlightedIdx(-1);
+            setShowAiPopover((cached.results || []).length > 0);
+            if (!silent && (cached.results || []).length === 0) {
                 toast.info('Tidak ada rekomendasi alkes/aset yang cocok untuk nama tersebut.');
+            }
+            return;
+        }
+
+        aiAbortRef.current?.abort();
+        const controller = new AbortController();
+        aiAbortRef.current = controller;
+        const reqId = ++aiRequestSeqRef.current;
+
+        setAiLoading(true);
+        setShowAiPopover(true);
+        try {
+            const res = await api.get('/aset/jenis/suggest/', {
+                params: { q: query },
+                signal: controller.signal,
+            });
+            if (controller.signal.aborted || reqId !== aiRequestSeqRef.current) return;
+
+            const results = res.data?.results || [];
+            const source = res.data?.source || 'gemini_ai';
+            if (aiCacheRef.current.size >= 50) {
+                const oldestKey = aiCacheRef.current.keys().next().value;
+                if (oldestKey !== undefined) aiCacheRef.current.delete(oldestKey);
+            }
+            aiCacheRef.current.set(cacheKey, { source, results });
+
+            setAiSource(source);
+            setAiSuggestions(results);
+            setAiHighlightedIdx(-1);
+            if (results.length === 0) {
                 setShowAiPopover(false);
+                if (!silent) {
+                    toast.info('Tidak ada rekomendasi alkes/aset yang cocok untuk nama tersebut.');
+                }
             } else {
-                setAiSuggestions(results);
                 setShowAiPopover(true);
             }
-        } catch {
-            toast.error('Gagal mengambil rekomendasi AI.');
+        } catch (err) {
+            if (
+                controller.signal.aborted ||
+                err?.name === 'CanceledError' ||
+                err?.code === 'ERR_CANCELED' ||
+                reqId !== aiRequestSeqRef.current
+            ) {
+                return;
+            }
+            setShowAiPopover(false);
+            if (!silent) {
+                toast.error('Gagal mengambil rekomendasi AI.');
+            }
         } finally {
-            setAiLoading(false);
+            if (reqId === aiRequestSeqRef.current) {
+                setAiLoading(false);
+            }
         }
-    };
+    }, [toast]);
+
+    // Auto-suggestion saat user mengetik ketika Bantuan AI aktif
+    useEffect(() => {
+        if (!isOpen || !aiEnabled) {
+            aiAbortRef.current?.abort();
+            aiAbortRef.current = null;
+            aiRequestSeqRef.current += 1;
+            setAiLoading(false);
+            setShowAiPopover(false);
+            return undefined;
+        }
+
+        const query = (formData.deskripsi || '').trim();
+        if (query.length < 2) {
+            aiAbortRef.current?.abort();
+            aiAbortRef.current = null;
+            aiRequestSeqRef.current += 1;
+            setAiLoading(false);
+            setAiSuggestions([]);
+            setAiHighlightedIdx(-1);
+            setShowAiPopover(false);
+            return undefined;
+        }
+
+        if (suppressedAiQueryRef.current && query.toLowerCase() === suppressedAiQueryRef.current) {
+            return undefined;
+        }
+
+        const justEnabled = justEnabledAiRef.current;
+        justEnabledAiRef.current = false;
+
+        if (justEnabled || aiCacheRef.current.has(query.toLowerCase())) {
+            fetchAiSuggestions(query, { silent: !justEnabled });
+            return () => {
+                aiAbortRef.current?.abort();
+            };
+        }
+
+        const timer = setTimeout(() => {
+            fetchAiSuggestions(query, { silent: true });
+        }, AI_SUGGEST_DEBOUNCE_MS);
+
+        return () => {
+            clearTimeout(timer);
+            aiAbortRef.current?.abort();
+        };
+    }, [isOpen, aiEnabled, formData.deskripsi, fetchAiSuggestions]);
 
     const handleToggleAi = () => {
-        if (aiLoading) return;
         const nextEnabled = !aiEnabled;
-        setAiEnabled(nextEnabled);
+        suppressedAiQueryRef.current = '';
+        setAiHighlightedIdx(-1);
+
         if (nextEnabled) {
-            fetchAiSuggestions();
+            const currentQuery = (formData.deskripsi || '').trim();
+            if (currentQuery.length >= 2) {
+                justEnabledAiRef.current = true;
+            } else {
+                setTimeout(() => deskripsiInputRef.current?.focus(), 0);
+            }
         } else {
+            justEnabledAiRef.current = false;
+            aiAbortRef.current?.abort();
+            aiAbortRef.current = null;
+            aiRequestSeqRef.current += 1;
+            setAiLoading(false);
             setShowAiPopover(false);
         }
+
+        setAiEnabled(nextEnabled);
     };
 
     const handleSelectAiSuggestion = (item) => {
-        const matched = jenisList.find(j =>
-            (item.kode && j.kode.toLowerCase() === item.kode.toLowerCase()) ||
-            (item.nama && j.nama.toLowerCase().includes(item.nama.toLowerCase()))
-        );
+        const matched = findBestJenisMatch(item, jenisList);
+        const suggestedNama = (item.nama || matched?.nama || '').trim();
+
+        suppressedAiQueryRef.current = (suggestedNama || formData.deskripsi || '').trim().toLowerCase();
+        setShowAiPopover(false);
+        setAiHighlightedIdx(-1);
 
         if (matched) {
-            handleJenisSelect(matched.id);
+            const isMedis = matched?.kategori_kode === 'AM' ||
+                matched?.kategori_nama?.toLowerCase().includes('medis') ||
+                matched?.kategori_nama?.toLowerCase().includes('alkes');
+
+            setFormData(prev => ({
+                ...prev,
+                jenis: matched.id,
+                deskripsi: suggestedNama || prev.deskripsi || matched.nama || '',
+                kelompok: matched.kelompok_default || prev.kelompok,
+                masa_manfaat_bulan: matched.masa_manfaat_bulan || prev.masa_manfaat_bulan,
+                perlu_kalibrasi: isMedis ? true : prev.perlu_kalibrasi,
+            }));
             toast.success(`Jenis barang diterapkan: ${matched.nama} [${matched.kode}]`);
         } else {
-            toast.info(`Rekomendasi alkes: ${item.nama} [${item.kode || '-'}]`);
+            if (suggestedNama) {
+                setFormData(prev => ({ ...prev, deskripsi: suggestedNama }));
+            }
+            toast.info(`Rekomendasi alkes: ${suggestedNama || item.nama} [${item.kode || '-'}]`);
         }
-        setShowAiPopover(false);
     };
 
     const handleFotoAwalChange = (e) => {
@@ -479,13 +715,27 @@ export default function AsetFormModal({ isOpen, onClose, onSuccess, initialData 
             const textFieldsAllowedBlank = [
                 'nomor_seri',
                 'nomor_registrasi',
+                'garansi_penyedia',
                 'rekomendasi_tindakan',
                 'catatan',
             ];
 
             Object.keys(formData).forEach(key => {
+                if (key === 'kode_aset') {
+                    // Mode otomatis membiarkan backend men-generate saat simpan agar bebas bentrok antrean
+                    if (!isEdit && isAsetAdmin && manualKodeMode && (formData.kode_aset || '').trim()) {
+                        data.append('kode_aset', formData.kode_aset.trim());
+                    }
+                    return;
+                }
                 if (key === 'bulan_perolehan' || key === 'harga_perolehan') {
-                    // Kolom sementara dinonaktifkan — pertahankan nilai eksisting saat edit tanpa memaksa input
+                    // Hanya Admin Aset yang boleh mengisi/mengubah tanggal & nominal perolehan
+                    if (!isAsetAdmin) return;
+                    data.append(key, formData[key] ?? '');
+                    return;
+                }
+                if (key === 'garansi_mulai' || key === 'garansi_berakhir') {
+                    data.append(key, formData[key] ?? '');
                     return;
                 }
                 if (key === 'ruangan') {
@@ -514,22 +764,27 @@ export default function AsetFormModal({ isOpen, onClose, onSuccess, initialData 
             }
 
             if (isEdit) {
-                await api.patch(`/aset/aset/${initialData.id}/`, data, {
+                const res = await api.patch(`/aset/aset/${initialData.id}/`, data, {
                     headers: { 'Content-Type': 'multipart/form-data' }
                 });
+                const updatedKode = res.data?.kode_aset;
+                const kodeNote = updatedKode && updatedKode !== initialData.kode_aset
+                    ? ` (kode disesuaikan ke ${updatedKode})`
+                    : '';
                 toast.success(
                     isAsetAdmin
-                        ? 'Data aset berhasil diperbarui.'
-                        : 'Perubahan aset berhasil disimpan dan diajukan ulang untuk verifikasi.'
+                        ? `Data aset berhasil diperbarui${kodeNote}.`
+                        : `Perubahan aset berhasil disimpan${kodeNote} dan diajukan ulang untuk verifikasi.`
                 );
             } else {
-                await api.post('/aset/aset/', data, {
+                const res = await api.post('/aset/aset/', data, {
                     headers: { 'Content-Type': 'multipart/form-data' }
                 });
+                const createdKode = res.data?.kode_aset ? ` (${res.data.kode_aset})` : '';
                 toast.success(
                     isAsetAdmin
-                        ? 'Aset baru berhasil didaftarkan.'
-                        : 'Pengajuan aset berhasil dikirim dan menunggu verifikasi Admin Aset.'
+                        ? `Aset baru${createdKode} berhasil didaftarkan.`
+                        : `Pengajuan aset${createdKode} berhasil dikirim dan menunggu verifikasi Admin Aset.`
                 );
             }
 
@@ -565,12 +820,15 @@ export default function AsetFormModal({ isOpen, onClose, onSuccess, initialData 
     }, [jenisList]);
 
     const unitOptions = useMemo(() => {
-        return unitList.map(u => ({
+        const filtered = accessibleUnitIds === null
+            ? unitList
+            : unitList.filter(u => accessibleUnitIds.includes(Number(u.id)));
+        return filtered.map(u => ({
             value: u.id,
             label: u.nama,
             subtext: u.kode ? `Kode: ${u.kode}` : 'Unit RS',
         }));
-    }, [unitList]);
+    }, [unitList, accessibleUnitIds]);
 
     const ruanganOptions = useMemo(() => {
         const opts = filteredRuangan
@@ -631,16 +889,87 @@ export default function AsetFormModal({ isOpen, onClose, onSuccess, initialData 
                                 />
                             </div>
                             <div className="aset-form-group">
-                                <label className="aset-form-label">
-                                    Kode Aset Fisik <span style={{ fontSize: '11px', color: '#94a3b8' }}>(Kosongkan untuk auto-generate)</span>
-                                </label>
-                                <input
-                                    type="text"
-                                    className="aset-form-input"
-                                    placeholder="Contoh: AM.USG.2026.0001"
-                                    value={formData.kode_aset}
-                                    onChange={e => setFormData({ ...formData, kode_aset: e.target.value })}
-                                />
+                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '5px', minHeight: '20px' }}>
+                                    <label className="aset-form-label" style={{ marginBottom: 0, display: 'flex', alignItems: 'center', gap: '4px' }}>
+                                        <span>Kode Aset Fisik</span>
+                                        {!manualKodeMode && (
+                                            <Lock size={11} color="#fbbf24" title="Kode aset dibuat otomatis oleh sistem" />
+                                        )}
+                                    </label>
+                                    {isAsetAdmin && !isEdit && (
+                                        <button
+                                            type="button"
+                                            onClick={() => {
+                                                setManualKodeMode(prev => {
+                                                    const next = !prev;
+                                                    if (!next) {
+                                                        setFormData(fd => ({ ...fd, kode_aset: '' }));
+                                                    } else if (!formData.kode_aset && autoKodePreview) {
+                                                        setFormData(fd => ({ ...fd, kode_aset: autoKodePreview }));
+                                                    }
+                                                    return next;
+                                                });
+                                            }}
+                                            style={{
+                                                background: 'none',
+                                                border: 'none',
+                                                color: '#818cf8',
+                                                fontSize: '11px',
+                                                fontWeight: 600,
+                                                cursor: 'pointer',
+                                                padding: 0,
+                                            }}
+                                        >
+                                            {manualKodeMode ? 'Gunakan Otomatis' : 'Input Manual'}
+                                        </button>
+                                    )}
+                                </div>
+                                {isAsetAdmin && manualKodeMode && !isEdit ? (
+                                    <input
+                                        type="text"
+                                        className="aset-form-input"
+                                        placeholder="Contoh: AM-USG-2026-0001"
+                                        value={formData.kode_aset}
+                                        onChange={e => setFormData({ ...formData, kode_aset: e.target.value })}
+                                    />
+                                ) : (
+                                    <div
+                                        className="aset-readonly-box"
+                                        title={
+                                            isEdit && editKodeInputsChanged && autoKodePreview && autoKodePreview !== formData.kode_aset
+                                                ? `Kode akan otomatis berubah dari ${formData.kode_aset} menjadi ${autoKodePreview} saat disimpan`
+                                                : undefined
+                                        }
+                                    >
+                                        <span style={{
+                                            textOverflow: 'ellipsis',
+                                            overflow: 'hidden',
+                                            whiteSpace: 'nowrap',
+                                            marginRight: '8px',
+                                            fontFamily: (isEdit ? (autoKodePreview || formData.kode_aset) : autoKodePreview) ? 'monospace' : 'inherit',
+                                            opacity: (isEdit ? (autoKodePreview || formData.kode_aset) : autoKodePreview) ? 1 : 0.72,
+                                        }}>
+                                            {previewKodeLoading
+                                                ? 'Menghitung kode...'
+                                                : isEdit
+                                                    ? (editKodeInputsChanged && autoKodePreview ? autoKodePreview : (formData.kode_aset || '-'))
+                                                    : (autoKodePreview || 'Pilih jenis barang terlebih dahulu')}
+                                        </span>
+                                        {!previewKodeLoading && (
+                                            isEdit ? (
+                                                editKodeInputsChanged && autoKodePreview && autoKodePreview !== formData.kode_aset ? (
+                                                    <span style={{ fontSize: '11px', color: '#fbbf24', fontFamily: 'monospace', flexShrink: 0 }}>
+                                                        Akan diperbarui
+                                                    </span>
+                                                ) : null
+                                            ) : autoKodePreview ? (
+                                                <span style={{ fontSize: '11px', color: '#0284c7', fontFamily: 'monospace', flexShrink: 0 }}>
+                                                    Otomatis
+                                                </span>
+                                            ) : null
+                                        )}
+                                    </div>
+                                )}
                             </div>
                         </div>
 
@@ -650,37 +979,11 @@ export default function AsetFormModal({ isOpen, onClose, onSuccess, initialData 
                                 <div className="aset-label-row">
                                     <label className="aset-form-label" title="Deskripsi / Nama Barang">Deskripsi / Nama *</label>
                                     <div style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', flexShrink: 0 }}>
-                                        {aiEnabled && (
-                                            <button
-                                                type="button"
-                                                onClick={fetchAiSuggestions}
-                                                disabled={aiLoading}
-                                                style={{
-                                                    display: 'inline-flex',
-                                                    alignItems: 'center',
-                                                    gap: '3px',
-                                                    padding: '1px 6px',
-                                                    borderRadius: '4px',
-                                                    fontSize: '10px',
-                                                    fontWeight: 600,
-                                                    whiteSpace: 'nowrap',
-                                                    background: 'rgba(99, 102, 241, 0.14)',
-                                                    border: '1px solid rgba(99, 102, 241, 0.45)',
-                                                    color: '#818cf8',
-                                                    cursor: aiLoading ? 'wait' : 'pointer',
-                                                }}
-                                                title="Cari saran AI berdasarkan deskripsi saat ini"
-                                            >
-                                                {aiLoading ? <Loader2 size={10} className="aset-spin" /> : <Sparkles size={10} />}
-                                                <span>Cari AI</span>
-                                            </button>
-                                        )}
                                         <button
                                             type="button"
                                             role="switch"
                                             aria-checked={aiEnabled}
                                             onClick={handleToggleAi}
-                                            disabled={aiLoading}
                                             style={{
                                                 display: 'inline-flex',
                                                 alignItems: 'center',
@@ -698,10 +1001,10 @@ export default function AsetFormModal({ isOpen, onClose, onSuccess, initialData 
                                                     ? '1px solid #8b5cf6'
                                                     : '1px solid rgba(148, 163, 184, 0.35)',
                                                 color: aiEnabled ? '#c084fc' : '#94a3b8',
-                                                cursor: aiLoading ? 'wait' : 'pointer',
+                                                cursor: 'pointer',
                                                 transition: 'all 0.15s ease',
                                             }}
-                                            title={aiEnabled ? 'Matikan Bantuan AI' : 'Aktifkan & Hit API Bantuan AI'}
+                                            title={aiEnabled ? 'Matikan Bantuan AI (auto-suggestion aktif saat mengetik)' : 'Aktifkan Bantuan AI untuk saran otomatis saat mengetik'}
                                         >
                                             {aiLoading ? <Loader2 size={10} className="aset-spin" /> : <Sparkles size={10} />}
                                             <span>Bantuan AI</span>
@@ -731,46 +1034,118 @@ export default function AsetFormModal({ isOpen, onClose, onSuccess, initialData 
                                 </div>
                                 <div style={{ position: 'relative' }}>
                                     <input
+                                        ref={deskripsiInputRef}
                                         type="text"
                                         className="aset-form-input"
-                                        placeholder="Contoh: AC Daikin / Tempat Tidur Pasien / USG"
+                                        placeholder={aiEnabled
+                                            ? 'Ketik min. 2 karakter untuk saran AI otomatis...'
+                                            : 'Contoh: AC Daikin / Tempat Tidur Pasien / USG'}
                                         value={formData.deskripsi}
-                                        onChange={e => setFormData({ ...formData, deskripsi: e.target.value })}
+                                        autoComplete="off"
+                                        onChange={e => {
+                                            suppressedAiQueryRef.current = '';
+                                            setAiHighlightedIdx(-1);
+                                            const val = e.target.value;
+                                            setFormData(prev => ({ ...prev, deskripsi: val }));
+                                        }}
+                                        onFocus={() => {
+                                            const q = (formData.deskripsi || '').trim();
+                                            if (
+                                                aiEnabled &&
+                                                q.length >= 2 &&
+                                                aiSuggestions.length > 0 &&
+                                                q.toLowerCase() !== suppressedAiQueryRef.current
+                                            ) {
+                                                setShowAiPopover(true);
+                                            }
+                                        }}
+                                        onKeyDown={e => {
+                                            if (!showAiPopover) return;
+                                            if (e.key === 'Escape') {
+                                                e.preventDefault();
+                                                e.stopPropagation();
+                                                setShowAiPopover(false);
+                                                setAiHighlightedIdx(-1);
+                                            } else if (e.key === 'ArrowDown' && aiSuggestions.length > 0) {
+                                                e.preventDefault();
+                                                setAiHighlightedIdx(prev => (prev + 1) % aiSuggestions.length);
+                                            } else if (e.key === 'ArrowUp' && aiSuggestions.length > 0) {
+                                                e.preventDefault();
+                                                setAiHighlightedIdx(prev => (prev <= 0 ? aiSuggestions.length - 1 : prev - 1));
+                                            } else if (e.key === 'Enter' && aiHighlightedIdx >= 0 && aiSuggestions[aiHighlightedIdx]) {
+                                                e.preventDefault();
+                                                handleSelectAiSuggestion(aiSuggestions[aiHighlightedIdx]);
+                                            }
+                                        }}
                                         required
                                     />
-                                    {showAiPopover && aiSuggestions.length > 0 && (
+                                    {aiEnabled && showAiPopover && (aiLoading || aiSuggestions.length > 0) && (
                                         <div className="aset-autocomplete-dropdown" style={{ zIndex: 9999 }}>
                                             <div className="aset-autocomplete-header">
                                                 <span style={{ display: 'flex', alignItems: 'center', gap: '5px' }}>
-                                                    <Sparkles size={12} color="#a855f7" /> Rekomendasi Cerdas AI
+                                                    {aiLoading ? (
+                                                        <Loader2 size={12} className="aset-spin" color="#a855f7" />
+                                                    ) : (
+                                                        <Sparkles size={12} color="#a855f7" />
+                                                    )}
+                                                    {aiLoading
+                                                        ? 'Mencari saran AI...'
+                                                        : aiSource === 'local_dictionary'
+                                                            ? 'Saran Kamus Alkes RS'
+                                                            : 'Rekomendasi Cerdas AI'}
                                                 </span>
                                                 <button
                                                     type="button"
-                                                    onClick={() => setShowAiPopover(false)}
+                                                    onMouseDown={e => e.preventDefault()}
+                                                    onClick={() => {
+                                                        setShowAiPopover(false);
+                                                        setAiHighlightedIdx(-1);
+                                                    }}
                                                     style={{ background: 'none', border: 'none', color: '#94a3b8', cursor: 'pointer', padding: 0 }}
+                                                    title="Tutup saran"
                                                 >
                                                     <X size={13} />
                                                 </button>
                                             </div>
-                                            {aiSuggestions.map((s, idx) => (
+                                            {aiLoading && aiSuggestions.length === 0 ? (
                                                 <div
-                                                    key={idx}
-                                                    className="aset-autocomplete-item"
-                                                    onClick={() => handleSelectAiSuggestion(s)}
+                                                    style={{
+                                                        padding: '10px 12px',
+                                                        fontSize: '12px',
+                                                        color: '#94a3b8',
+                                                        display: 'flex',
+                                                        alignItems: 'center',
+                                                        gap: '8px',
+                                                    }}
                                                 >
-                                                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                                                        <span style={{ fontWeight: 600 }}>{s.nama}</span>
-                                                        <span style={{ fontSize: '10.5px', color: '#6366f1', fontFamily: 'monospace' }}>
-                                                            [{s.kode}] &bull; {s.kategori_kode || ''}
-                                                        </span>
-                                                    </div>
-                                                    {s.penjelasan && (
-                                                        <div style={{ fontSize: '10.5px', color: '#94a3b8', marginTop: '2px' }}>
-                                                            {s.penjelasan}
-                                                        </div>
-                                                    )}
+                                                    <Loader2 size={13} className="aset-spin" color="#a855f7" />
+                                                    <span>Menganalisis deskripsi secara otomatis...</span>
                                                 </div>
-                                            ))}
+                                            ) : (
+                                                aiSuggestions.map((s, idx) => (
+                                                    <div
+                                                        key={`${s.kode || s.nama || 'ai'}-${idx}`}
+                                                        className={`aset-autocomplete-item${idx === aiHighlightedIdx ? ' active' : ''}`}
+                                                        onMouseEnter={() => setAiHighlightedIdx(idx)}
+                                                        onMouseDown={e => {
+                                                            e.preventDefault();
+                                                            handleSelectAiSuggestion(s);
+                                                        }}
+                                                    >
+                                                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+                                                            <span style={{ fontWeight: 600 }}>{s.nama}</span>
+                                                            <span style={{ fontSize: '10.5px', color: '#6366f1', fontFamily: 'monospace', flexShrink: 0 }}>
+                                                                [{s.kode}] &bull; {s.kategori_kode || ''}
+                                                            </span>
+                                                        </div>
+                                                        {s.penjelasan && (
+                                                            <div style={{ fontSize: '10.5px', color: '#94a3b8', marginTop: '2px' }}>
+                                                                {s.penjelasan}
+                                                            </div>
+                                                        )}
+                                                    </div>
+                                                ))
+                                            )}
                                         </div>
                                     )}
                                 </div>
@@ -994,37 +1369,60 @@ export default function AsetFormModal({ isOpen, onClose, onSuccess, initialData 
                         {/* Baris 5: Finansial & Parameter Penyusutan (KELAS ASET READ ONLY) */}
                         <div className="aset-form-section">
                             <div className="aset-form-section-title">
-                                <span>PARAMETER PENYUSUTAN & PAJAK (PMK 72/2023)</span>
+                                <span>PARAMETER PENYUSUTAN &amp; PAJAK (PMK 72/2023)</span>
                                 <span style={{ fontSize: '10.5px', fontWeight: 500, opacity: 0.75, display: 'flex', alignItems: 'center', gap: '4px' }}>
-                                    <Lock size={11} /> Kelas Aset Ditentukan Otomatis dari Jenis Barang
+                                    <Lock size={11} />
+                                    {isAsetAdmin
+                                        ? 'Tanggal & Nominal Khusus Admin Aset • Tahun Tanggal dipakai auto-kode'
+                                        : 'Tanggal & Nominal dikunci (khusus Admin Aset)'}
                                 </span>
                             </div>
 
                             <div style={{ display: 'grid', gridTemplateColumns: '175px 1.1fr 1.6fr', gap: '12px' }}>
                                 <div className="aset-form-group" style={{ margin: 0 }}>
-                                    <label className="aset-form-label" title="Sementara dinonaktifkan">
+                                    <label
+                                        className="aset-form-label"
+                                        title={isAsetAdmin ? 'Opsional; tahun dipakai sebagai tahun pada kode aset otomatis' : 'Khusus diisi Admin Aset'}
+                                    >
                                         Tanggal Perolehan
                                     </label>
-                                    <DateField
-                                        value={formData.bulan_perolehan}
-                                        onChange={val => setFormData({ ...formData, bulan_perolehan: val })}
-                                        placeholder="Sementara dikunci"
-                                        disabled
-                                    />
+                                    <div style={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
+                                        <DateField
+                                            value={formData.bulan_perolehan}
+                                            onChange={val => setFormData({ ...formData, bulan_perolehan: val })}
+                                            placeholder={isAsetAdmin ? 'Pilih tanggal...' : 'Khusus Admin Aset'}
+                                            disabled={!isAsetAdmin}
+                                        />
+                                        {isAsetAdmin && formData.bulan_perolehan && (
+                                            <button
+                                                type="button"
+                                                onClick={() => setFormData({ ...formData, bulan_perolehan: '' })}
+                                                className="aset-modal-close"
+                                                style={{ position: 'absolute', right: '6px', padding: '2px', opacity: 0.75 }}
+                                                title="Kosongkan tanggal perolehan"
+                                                aria-label="Kosongkan tanggal perolehan"
+                                            >
+                                                <X size={13} />
+                                            </button>
+                                        )}
+                                    </div>
                                 </div>
                                 <div className="aset-form-group" style={{ margin: 0 }}>
-                                    <label className="aset-form-label" title="Sementara dinonaktifkan">
-                                        Harga Perolehan
+                                    <label
+                                        className="aset-form-label"
+                                        title={isAsetAdmin ? 'Opsional; nominal harga perolehan aset' : 'Khusus diisi Admin Aset'}
+                                    >
+                                        Nominal Perolehan (Rp)
                                     </label>
                                     <input
                                         type="text"
                                         className="aset-form-input"
                                         style={{ fontWeight: 600, letterSpacing: '0.02em' }}
-                                        placeholder="Sementara dikunci"
+                                        placeholder={isAsetAdmin ? 'Rp 0' : 'Khusus Admin Aset'}
                                         value={hargaDisplay}
                                         onChange={handleHargaChange}
-                                        disabled
-                                        title="Kolom Harga Perolehan sementara dinonaktifkan"
+                                        disabled={!isAsetAdmin}
+                                        title={isAsetAdmin ? 'Masukkan nominal perolehan aset (opsional)' : 'Kolom Nominal Perolehan khusus diisi Admin Aset'}
                                     />
                                 </div>
                                 <div className="aset-form-group" style={{ margin: 0 }}>
@@ -1042,6 +1440,70 @@ export default function AsetFormModal({ isOpen, onClose, onSuccess, initialData 
                                             </span>
                                         )}
                                     </div>
+                                </div>
+                            </div>
+                        </div>
+
+                        {/* Baris 5b: Masa Garansi (Sesuai Pedoman Manajemen Aset) */}
+                        <div className="aset-form-section">
+                            <div className="aset-form-section-title">
+                                <span>INFORMASI MASA GARANSI (OPSIONAL)</span>
+                                <span style={{ fontSize: '10.5px', fontWeight: 500, opacity: 0.75 }}>
+                                    Pencatatan masa garansi resmi vendor / distributor
+                                </span>
+                            </div>
+                            <div className="aset-form-grid-3">
+                                <div className="aset-form-group" style={{ margin: 0 }}>
+                                    <label className="aset-form-label">Mulai Garansi</label>
+                                    <div style={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
+                                        <DateField
+                                            value={formData.garansi_mulai}
+                                            onChange={val => setFormData({ ...formData, garansi_mulai: val })}
+                                            placeholder="Pilih tanggal..."
+                                        />
+                                        {formData.garansi_mulai && (
+                                            <button
+                                                type="button"
+                                                onClick={() => setFormData({ ...formData, garansi_mulai: '' })}
+                                                className="aset-modal-close"
+                                                style={{ position: 'absolute', right: '6px', padding: '2px', opacity: 0.75 }}
+                                                title="Kosongkan mulai garansi"
+                                            >
+                                                <X size={13} />
+                                            </button>
+                                        )}
+                                    </div>
+                                </div>
+                                <div className="aset-form-group" style={{ margin: 0 }}>
+                                    <label className="aset-form-label">Berakhir Garansi</label>
+                                    <div style={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
+                                        <DateField
+                                            value={formData.garansi_berakhir}
+                                            onChange={val => setFormData({ ...formData, garansi_berakhir: val })}
+                                            placeholder="Pilih tanggal..."
+                                        />
+                                        {formData.garansi_berakhir && (
+                                            <button
+                                                type="button"
+                                                onClick={() => setFormData({ ...formData, garansi_berakhir: '' })}
+                                                className="aset-modal-close"
+                                                style={{ position: 'absolute', right: '6px', padding: '2px', opacity: 0.75 }}
+                                                title="Kosongkan berakhir garansi"
+                                            >
+                                                <X size={13} />
+                                            </button>
+                                        )}
+                                    </div>
+                                </div>
+                                <div className="aset-form-group" style={{ margin: 0 }}>
+                                    <label className="aset-form-label">Penyedia / Distributor Garansi</label>
+                                    <input
+                                        type="text"
+                                        className="aset-form-input"
+                                        placeholder="Contoh: PT Medika Jaya / Daikin Center"
+                                        value={formData.garansi_penyedia}
+                                        onChange={e => setFormData({ ...formData, garansi_penyedia: e.target.value })}
+                                    />
                                 </div>
                             </div>
                         </div>
@@ -1174,7 +1636,7 @@ export default function AsetFormModal({ isOpen, onClose, onSuccess, initialData 
                                 />
                             </div>
                             <div className="aset-form-group" style={{ margin: 0 }}>
-                                <label className="aset-form-label">Catatan Tambahan (Opsional)</label>
+                                <label className="aset-form-label">Catatan Tingkat Kelayakan (Opsional)</label>
                                 <textarea
                                     className="aset-form-input"
                                     rows="2"

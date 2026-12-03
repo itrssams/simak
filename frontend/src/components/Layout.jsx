@@ -38,7 +38,6 @@ import {
 import { useAuth } from '../context/AuthContext';
 import api from '../api/axiosConfig';
 import AppSwitcherModal from './AppSwitcherModal';
-import { isFinancialViewerUser } from '../pages/Aset/asetPermissions';
 
 const resolveMediaUrl = (url) => {
     if (!url) return null;
@@ -511,27 +510,15 @@ const getActiveModuleConfig = (pathname, user) => {
         };
     }
 
-    // 4b. Manajemen Aset
+    // 4b. Manajemen Aset (Navigasi dikelola oleh Sidebar Internal Modul Manajemen Aset)
     if (pathname.startsWith('/aset')) {
-        const isAsetAdmin = isFinancialViewerUser(user);
-        const menus = [
-            { label: 'Dashboard Aset', path: '/aset' },
-            { label: 'Daftar Aset', path: '/aset/daftar' },
-            { label: 'Kerusakan & Perbaikan', path: '/aset/perbaikan' },
-        ];
-        if (isAsetAdmin) {
-            menus.push(
-                { label: 'Master Jenis', path: '/aset/jenis' },
-                { label: 'Master Ruangan', path: '/aset/ruangan' },
-                { label: 'Laporan & KIR', path: '/aset/laporan' }
-            );
-        }
         return {
             id: 'manajemen-aset',
             title: 'Manajemen Aset',
+            defaultPath: '/aset',
             icon: Boxes,
             iconColor: '#6366f1',
-            menus,
+            menus: [], // Dikelola langsung oleh Sidebar Internal Modul Manajemen Aset
         };
     }
 
@@ -1868,7 +1855,7 @@ export default function Layout({ children }) {
                         <div className="topbar-app-header">
                             <div
                                 className="topbar-app-title-wrap"
-                                onClick={() => navigate(activeModuleConfig.menus[0]?.path || '/')}
+                                onClick={() => navigate(activeModuleConfig.defaultPath || activeModuleConfig.menus[0]?.path || '/')}
                                 title={`Modul ${activeModuleConfig.title}`}
                             >
                                 {activeModuleConfig.icon && (

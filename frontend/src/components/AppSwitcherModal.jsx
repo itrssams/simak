@@ -84,7 +84,7 @@ export default function AppSwitcherModal({ isOpen, onClose }) {
             glowColor: 'rgba(99, 102, 241, 0.45)',
             glassGlow: 'rgba(99, 102, 241, 0.22)',
             path: '/aset',
-            allowed: Boolean(user?.is_superuser || user?.is_aset_admin || user?.akses_aset || isManajerUp || user?.unit),
+            allowed: Boolean(user?.is_superuser || user?.is_aset_admin || user?.akses_aset || user?.can_handle_aset_perbaikan || isManajerUp || user?.unit),
         },
         {
             id: 'gudang-logistik',

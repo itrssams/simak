@@ -109,9 +109,6 @@ export default function PresensiPegawai() {
     if (tabFromUrl) {
       const mapped = tabFromUrl === 'tukar_dinas' ? 'tukar' : tabFromUrl;
       setActiveViewTab(mapped);
-      if (mapped === 'raw_logs') fetchRealtimeLogs();
-      else if (mapped === 'pegawai') fetchPegawaiList();
-      else if (mapped === 'shift') fetchShiftList();
     }
   }, [tabFromUrl]);
 
@@ -119,9 +116,6 @@ export default function PresensiPegawai() {
     setActiveViewTab(newTab);
     const urlParam = newTab === 'tukar' ? 'tukar_dinas' : newTab;
     setSearchParams(urlParam === 'rekap' ? {} : { tab: urlParam }, { replace: true });
-    if (newTab === 'raw_logs') fetchRealtimeLogs();
-    else if (newTab === 'pegawai') fetchPegawaiList();
-    else if (newTab === 'shift') fetchShiftList();
   };
 
   // Realtime Logs State
@@ -241,6 +235,20 @@ export default function PresensiPegawai() {
   // Live Realtime Auto-Update States
   const [isLiveActive, setIsLiveActive] = useState(true);
 
+  // Debounced search agar tidak menembak API di setiap ketukan huruf
+  const [debouncedSearchQuery, setDebouncedSearchQuery] = useState(searchQuery);
+  const [debouncedLogSearchQuery, setDebouncedLogSearchQuery] = useState(logSearchQuery);
+
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedSearchQuery(searchQuery), 300);
+    return () => clearTimeout(t);
+  }, [searchQuery]);
+
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedLogSearchQuery(logSearchQuery), 300);
+    return () => clearTimeout(t);
+  }, [logSearchQuery]);
+
   // Fetch Presensi List (SIMAK Rekapitulasi)
   const fetchPresensi = useCallback(async (isBackground = false) => {
     if (!isBackground) setLoading(true);
@@ -248,7 +256,7 @@ export default function PresensiPegawai() {
       const params = { tanggal: selectedDate };
       if (unitFilter) params.unit_id = unitFilter;
       if (statusFilter) params.status = statusFilter;
-      if (searchQuery) params.search = searchQuery;
+      if (debouncedSearchQuery) params.search = debouncedSearchQuery;
 
       const res = await api.get('/sdm/presensi/', { params });
       setPresensiList(res.data?.results || res.data || []);
@@ -258,7 +266,7 @@ export default function PresensiPegawai() {
     } finally {
       if (!isBackground) setLoading(false);
     }
-  }, [selectedDate, unitFilter, statusFilter, searchQuery, showToast]);
+  }, [selectedDate, unitFilter, statusFilter, debouncedSearchQuery, showToast]);
 
   // Fetch Realtime Machine Logs
   const fetchRealtimeLogs = useCallback(async (isBackground = false) => {
@@ -276,7 +284,7 @@ export default function PresensiPegawai() {
       }
 
       if (logMachineFilter) params.mesin_id = logMachineFilter;
-      if (logSearchQuery) params.search = logSearchQuery;
+      if (debouncedLogSearchQuery) params.search = debouncedLogSearchQuery;
 
       const res = await api.get('/sdm/logs/', { params });
       setRealtimeLogs(res.data?.results || res.data || []);
@@ -285,7 +293,7 @@ export default function PresensiPegawai() {
     } finally {
       if (!isBackground) setRealtimeLogsLoading(false);
     }
-  }, [selectedDate, logPeriodFilter, logMachineFilter, logSearchQuery]);
+  }, [selectedDate, logPeriodFilter, logMachineFilter, debouncedLogSearchQuery]);
 
   // Fetch Direktori Pegawai RS
   const fetchPegawaiList = useCallback(async () => {
@@ -350,20 +358,37 @@ export default function PresensiPegawai() {
     }
   };
 
-  // Initial Load
+  // Initial lightweight header/master loads (once)
   useEffect(() => {
     fetchMesin();
     fetchBotRuntime();
-    fetchStats();
-    fetchPresensi();
-    fetchRealtimeLogs();
-    fetchPegawaiList();
     fetchShiftList();
-  }, [fetchMesin, fetchBotRuntime, fetchStats, fetchPresensi, fetchRealtimeLogs, fetchPegawaiList, fetchShiftList]);
+  }, [fetchMesin, fetchBotRuntime, fetchShiftList]);
 
-  // Live Auto-Update Polling (Setiap 10 Detik)
+  // Lazy-load data sesuai tab aktif (menghindari 7 API berat ditembak bersamaan)
+  useEffect(() => {
+    if (activeViewTab === 'rekap') {
+      fetchStats();
+      fetchPresensi();
+    }
+  }, [activeViewTab, fetchStats, fetchPresensi]);
+
+  useEffect(() => {
+    if (activeViewTab === 'raw_logs') {
+      fetchRealtimeLogs();
+    }
+  }, [activeViewTab, fetchRealtimeLogs]);
+
+  useEffect(() => {
+    if (activeViewTab === 'pegawai') {
+      fetchPegawaiList();
+    }
+  }, [activeViewTab, fetchPegawaiList]);
+
+  // Live Auto-Update Polling (Hanya aktif di tab Rekap Presensi / Log Mesin, setiap 15 detik)
   useEffect(() => {
     if (!isLiveActive) return;
+    if (activeViewTab !== 'rekap' && activeViewTab !== 'raw_logs') return;
 
     // Hanya auto-refresh jika melihat data hari ini (atau default tanggal kosong)
     const todayStr = getTodayWitaISO();
@@ -374,16 +399,16 @@ export default function PresensiPegawai() {
       // Istirahat jika tab browser sedang di-minimize/background
       if (document.hidden) return;
 
-      fetchStats();
-      fetchPresensi(true); // silent background update tanpa spinner
-      if (activeViewTab === 'raw_logs') {
+      if (activeViewTab === 'rekap') {
+        fetchStats();
+        fetchPresensi(true); // silent background update tanpa spinner
+      } else if (activeViewTab === 'raw_logs') {
         fetchRealtimeLogs(true);
       }
-      fetchMesin();
-    }, 10000);
+    }, 15000);
 
     return () => clearInterval(intervalId);
-  }, [isLiveActive, selectedDate, activeViewTab, fetchStats, fetchPresensi, fetchRealtimeLogs, fetchMesin]);
+  }, [isLiveActive, selectedDate, activeViewTab, fetchStats, fetchPresensi, fetchRealtimeLogs]);
 
   // Handle Sync Now (Sync all active machines)
   const handleSyncNow = async () => {

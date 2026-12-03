@@ -20,7 +20,7 @@ import { useToast } from '../../context/ToastContext';
 import { SimplePagination } from '../../utils/pagination';
 import SearchableSelect from '../../components/SearchableSelect';
 import useBodyScrollLock from './useBodyScrollLock';
-import { isAsetManagerUser } from './asetPermissions';
+import { isAsetManagerUser, canHandleAsetPerbaikanUser } from './asetPermissions';
 import resolveMediaUrl from '../../utils/resolveMediaUrl';
 import './Aset.css';
 
@@ -99,8 +99,9 @@ export default function AsetPerbaikan() {
     const { user } = useAuth();
     const toast = useToast();
 
-    // Akses Utama Manajemen Aset
+    // Akses Utama & Penanganan Perbaikan (Admin Aset atau Teknisi IPSRS/Elektromedis)
     const isAsetAdmin = isAsetManagerUser(user);
+    const canHandlePerbaikan = canHandleAsetPerbaikanUser(user);
 
     const [perbaikanList, setPerbaikanList] = useState([]);
     const [loading, setLoading] = useState(false);
@@ -298,8 +299,8 @@ export default function AsetPerbaikan() {
 
     // Buka Modal Update Tindak Lanjut / Progres
     const handleOpenUpdate = (ticket) => {
-        if (!isAsetAdmin) {
-            toast.error('Hanya pengguna dengan akses utama Manajemen Aset yang berhak mengisi tindak lanjut perbaikan.');
+        if (!canHandlePerbaikan) {
+            toast.error('Hanya Admin Aset atau Teknisi IPSRS/Elektromedis yang berhak mengisi tindak lanjut perbaikan.');
             return;
         }
         setSelectedTicket(ticket);
@@ -485,8 +486,8 @@ export default function AsetPerbaikan() {
 
     // Buka Modal Dedicated Finish Perbaikan
     const handleOpenFinish = (ticket) => {
-        if (!isAsetAdmin) {
-            toast.error('Hanya pengguna dengan akses utama Manajemen Aset yang berhak menyelesaikan perbaikan.');
+        if (!canHandlePerbaikan) {
+            toast.error('Hanya Admin Aset atau Teknisi IPSRS/Elektromedis yang berhak menyelesaikan perbaikan.');
             return;
         }
         setFinishTicket(ticket);
@@ -811,7 +812,7 @@ export default function AsetPerbaikan() {
                                                 >
                                                     <Eye size={14} />
                                                 </button>
-                                                {isAsetAdmin && (
+                                                {canHandlePerbaikan && (
                                                     <>
                                                         {/* Tahap 2: Tugaskan Teknisi */}
                                                         {item.status_perbaikan === 'belum_mulai' && (

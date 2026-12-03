@@ -57,6 +57,13 @@ export default function AsetDashboard() {
     const belumLengkapCount = Number(summary?.belum_lengkap_count || 0);
     const menungguVerifCount = Number(summary?.menunggu_verifikasi_count || 0);
     const ditolakCount = Number(summary?.ditolak_count || 0);
+    const pmOverdueCount = Number(summary?.pemeliharaan_overdue_count || 0);
+    const pmDueSoonCount = Number(summary?.pemeliharaan_due_soon_count || 0);
+    const kalibrasiUnscheduledCount = Number(summary?.kalibrasi_tanpa_jadwal_count || 0);
+    const mutasiPendingCount = Number(summary?.mutasi_pending_count || 0);
+    const pjmPendingCount = Number(summary?.peminjaman_pending_count || 0);
+    const pjmTerlambatCount = Number(summary?.peminjaman_terlambat_count || 0);
+    const penghapusanAktifCount = Number(summary?.penghapusan_aktif_count || 0);
     const canCreateAsset = Boolean(isAsetAdmin || (summary?.unit_registration_open && (user?.unit || user?.unit_nama)));
 
     return (
@@ -106,6 +113,65 @@ export default function AsetDashboard() {
                         onClick={() => navigate(`/aset/daftar?status_verifikasi=${menungguVerifCount > 0 ? 'menunggu_verifikasi' : 'ditolak'}`)}
                     >
                         {isAsetAdmin ? 'Tinjau Antrean Verifikasi' : 'Lihat Pengajuan Unit'}
+                    </button>
+                </div>
+            )}
+
+            {(pmOverdueCount > 0 || pmDueSoonCount > 0 || kalibrasiUnscheduledCount > 0) && (
+                <div className="aset-verif-banner">
+                    <div className="aset-verif-banner-text">
+                        <strong>Pengingat Preventif &amp; Kalibrasi Berkala:</strong>{' '}
+                        {pmOverdueCount > 0 && <span>{pmOverdueCount} jadwal terlambat</span>}
+                        {pmOverdueCount > 0 && pmDueSoonCount > 0 && <span> &bull; </span>}
+                        {pmDueSoonCount > 0 && <span>{pmDueSoonCount} jatuh tempo ≤ 30 hari</span>}
+                        {(pmOverdueCount > 0 || pmDueSoonCount > 0) && kalibrasiUnscheduledCount > 0 && <span> &bull; </span>}
+                        {kalibrasiUnscheduledCount > 0 && <span>{kalibrasiUnscheduledCount} aset wajib kalibrasi belum terjadwal</span>}
+                    </div>
+                    <button
+                        type="button"
+                        className="aset-btn-stripe secondary"
+                        onClick={() => navigate(pmOverdueCount > 0 ? '/aset/pemeliharaan?jatuh_tempo=terlambat' : '/aset/pemeliharaan')}
+                    >
+                        Buka Jadwal Preventif &amp; Kalibrasi
+                    </button>
+                </div>
+            )}
+
+            {(mutasiPendingCount > 0 || pjmPendingCount > 0 || pjmTerlambatCount > 0) && (
+                <div className="aset-verif-banner">
+                    <div className="aset-verif-banner-text">
+                        <strong>Aktivitas Mutasi &amp; Peminjaman:</strong>{' '}
+                        {mutasiPendingCount > 0 && <span>{mutasiPendingCount} mutasi perlu verifikasi/serah terima</span>}
+                        {mutasiPendingCount > 0 && (pjmPendingCount > 0 || pjmTerlambatCount > 0) && <span> &bull; </span>}
+                        {pjmPendingCount > 0 && <span>{pjmPendingCount} pengajuan peminjaman</span>}
+                        {pjmPendingCount > 0 && pjmTerlambatCount > 0 && <span> &bull; </span>}
+                        {pjmTerlambatCount > 0 && <span>{pjmTerlambatCount} peminjaman terlambat dikembalikan</span>}
+                    </div>
+                    <button
+                        type="button"
+                        className="aset-btn-stripe secondary"
+                        onClick={() => navigate(
+                            pjmTerlambatCount > 0
+                                ? '/aset/mutasi-peminjaman?tab=peminjaman&tempo=terlambat'
+                                : (pjmPendingCount > 0 ? '/aset/mutasi-peminjaman?tab=peminjaman' : '/aset/mutasi-peminjaman')
+                        )}
+                    >
+                        Kelola Mutasi &amp; Peminjaman
+                    </button>
+                </div>
+            )}
+
+            {penghapusanAktifCount > 0 && (
+                <div className="aset-verif-banner" style={{ marginBottom: '12px' }}>
+                    <div className="aset-verif-banner-text">
+                        Tindak lanjut: terdapat <strong>{penghapusanAktifCount} usulan penghapusan / afkir aset</strong> yang sedang diproses.
+                    </div>
+                    <button
+                        type="button"
+                        className="aset-btn-stripe secondary"
+                        onClick={() => navigate('/aset/penghapusan')}
+                    >
+                        Kelola Penghapusan
                     </button>
                 </div>
             )}
@@ -166,7 +232,9 @@ export default function AsetDashboard() {
                 <div className="aset-split-col">
                     <div className="aset-split-head">
                         <h2>Status Kelayakan Fisik</h2>
-                        <span className="aset-split-sub">Standar Grade A - E</span>
+                        <span className="aset-split-sub">
+                            Grade A–E (Baik: {summary?.kondisi_pedoman_counts?.Baik ?? 0} &bull; R. Ringan: {summary?.kondisi_pedoman_counts?.['Rusak Ringan'] ?? 0} &bull; R. Berat: {summary?.kondisi_pedoman_counts?.['Rusak Berat'] ?? 0})
+                        </span>
                     </div>
 
                     <div className="aset-flat-list">

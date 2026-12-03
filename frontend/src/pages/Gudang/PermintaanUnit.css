@@ -937,6 +937,14 @@
     box-shadow: 0 20px 48px rgba(15, 23, 42, 0.16);
 }
 
+.pu-modal > form {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow: hidden;
+}
+
 .pu-modal-header {
     padding: 18px 24px;
     border-bottom: 1px solid rgba(255, 255, 255, 0.08);
@@ -944,6 +952,7 @@
     align-items: flex-start;
     justify-content: space-between;
     gap: 12px;
+    flex-shrink: 0;
 }
 
 [data-theme="light"] .pu-modal-header {
@@ -952,6 +961,8 @@
 
 .pu-modal-body {
     padding: 20px 24px;
+    flex: 1 1 auto;
+    min-height: 0;
     overflow-y: auto;
     display: flex;
     flex-direction: column;
@@ -966,6 +977,7 @@
     align-items: center;
     justify-content: flex-end;
     gap: 8px;
+    flex-shrink: 0;
 }
 
 [data-theme="light"] .pu-modal-footer {

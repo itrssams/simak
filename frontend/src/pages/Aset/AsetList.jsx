@@ -22,6 +22,7 @@ import api from '../../api/axiosConfig';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
 import { SimplePagination } from '../../utils/pagination';
+import DateField from '../../components/DateField';
 import './Aset.css';
 import AsetFormModal from './AsetFormModal';
 import UpdateKelayakanModal from './UpdateKelayakanModal';
@@ -29,16 +30,29 @@ import AsetDetailModal from './AsetDetailModal';
 import QrLabelModal from './QrLabelModal';
 import LaporPerbaikanModal from './LaporPerbaikanModal';
 import useBodyScrollLock from './useBodyScrollLock';
-import { isAsetManagerUser, isFinancialViewerUser, getUserUnitId } from './asetPermissions';
+import { formatRupiahDisplay, handleRupiahInputChange } from './asetFormat';
+import {
+    isSuperAdminUser,
+    isAsetManagerUser,
+    isFinancialViewerUser,
+    getUserUnitId,
+    getAccessibleUnitIds,
+    canAccessAsetUnit,
+} from './asetPermissions';
 
 export default function AsetList() {
     const { user } = useAuth();
     const toast = useToast();
     const location = useLocation();
 
+    const isSuperAdmin = isSuperAdminUser(user);
     const isAsetAdmin = isAsetManagerUser(user);
     const isFinancialViewer = isFinancialViewerUser(user);
     const userUnitId = getUserUnitId(user);
+    const accessibleUnitIds = getAccessibleUnitIds(user);
+    const canFilterUnits = Boolean(
+        isAsetAdmin || isFinancialViewer || (Array.isArray(accessibleUnitIds) && accessibleUnitIds.length > 1)
+    );
 
     const [assets, setAssets] = useState([]);
     const [units, setUnits] = useState([]);
@@ -79,6 +93,9 @@ export default function AsetList() {
     const [verifyNewRoomName, setVerifyNewRoomName] = useState('');
     const [verifyNewRoomFloor, setVerifyNewRoomFloor] = useState('');
     const [verifyNote, setVerifyNote] = useState('');
+    const [verifyBulanPerolehan, setVerifyBulanPerolehan] = useState('');
+    const [verifyHargaRaw, setVerifyHargaRaw] = useState('');
+    const [verifyHargaDisplay, setVerifyHargaDisplay] = useState('');
     const [savingVerif, setSavingVerif] = useState(false);
 
     useBodyScrollLock(Boolean(rejectTarget || verifyTarget), () => {
@@ -170,6 +187,10 @@ export default function AsetList() {
         setVerifyNote('');
         setVerifyNewRoomFloor('');
         setVerifyNewRoomName(aset.lokasi_teks || '');
+        setVerifyBulanPerolehan(aset.bulan_perolehan || '');
+        const hasHarga = Number(aset.harga_perolehan) > 0;
+        setVerifyHargaRaw(hasHarga ? String(aset.harga_perolehan) : '');
+        setVerifyHargaDisplay(hasHarga ? formatRupiahDisplay(aset.harga_perolehan) : '');
         if (aset.ruangan) {
             setVerifyMode('existing');
             setVerifyRuanganId(String(aset.ruangan));
@@ -188,6 +209,8 @@ export default function AsetList() {
 
         const payload = {
             catatan_verifikasi: verifyNote.trim(),
+            bulan_perolehan: verifyBulanPerolehan || '',
+            harga_perolehan: verifyHargaRaw || '',
         };
         if (verifyMode === 'create') {
             if (!verifyNewRoomName.trim()) {
@@ -209,8 +232,12 @@ export default function AsetList() {
 
         setSavingVerif(true);
         try {
-            await api.post(`/aset/aset/${verifyTarget.id}/verifikasi/`, payload);
-            toast.success(`Aset ${verifyTarget.kode_aset} berhasil diverifikasi.`);
+            const res = await api.post(`/aset/aset/${verifyTarget.id}/verifikasi/`, payload);
+            const verifiedKode = res.data?.kode_aset || verifyTarget.kode_aset;
+            const kodeInfo = verifiedKode !== verifyTarget.kode_aset
+                ? ` (kode disesuaikan ke ${verifiedKode})`
+                : '';
+            toast.success(`Aset ${verifiedKode} berhasil diverifikasi${kodeInfo}.`);
             setVerifyTarget(null);
             loadAssets();
             if (payload.buat_ruangan_baru) {
@@ -218,7 +245,7 @@ export default function AsetList() {
             }
         } catch (err) {
             const errData = err.response?.data;
-            const msg = errData?.ruangan || errData?.nama_ruangan_baru || errData?.detail || 'Gagal memverifikasi aset.';
+            const msg = errData?.ruangan || errData?.nama_ruangan_baru || errData?.bulan_perolehan || errData?.harga_perolehan || errData?.detail || 'Gagal memverifikasi aset.';
             toast.error(Array.isArray(msg) ? msg[0] : msg);
         } finally {
             setSavingVerif(false);
@@ -335,9 +362,17 @@ export default function AsetList() {
         return String(label).replace(/\s+-\s+/, ' • ');
     };
 
+    const visibleUnits = accessibleUnitIds === null
+        ? units
+        : units.filter(u => accessibleUnitIds.includes(Number(u.id)));
+
+    const visibleRuanganList = accessibleUnitIds === null
+        ? ruanganList
+        : ruanganList.filter(r => accessibleUnitIds.includes(Number(r.unit)));
+
     const filteredRuangan = selectedUnit
-        ? ruanganList.filter(r => String(r.unit) === String(selectedUnit))
-        : ruanganList;
+        ? visibleRuanganList.filter(r => String(r.unit) === String(selectedUnit))
+        : visibleRuanganList;
 
     const verifyUnitRooms = verifyTarget
         ? ruanganList.filter(r => String(r.unit) === String(verifyTarget.unit) && r.is_active !== false)
@@ -350,7 +385,9 @@ export default function AsetList() {
                 <div className="aset-title-area">
                     <h1>Daftar Inventaris &amp; Aset</h1>
                     <p className="aset-subtitle">
-                        {!isAsetAdmin && user?.unit_nama ? (
+                        {canFilterUnits && !isAsetAdmin && !isFinancialViewer && user?.unit_nama ? (
+                            <>Menampilkan inventaris unit &amp; sub-unit <strong>{user.unit_nama}</strong></>
+                        ) : !isAsetAdmin && !isFinancialViewer && user?.unit_nama ? (
                             <>Menampilkan inventaris khusus unit <strong>{user.unit_nama}</strong></>
                         ) : (
                             <>Seluruh register inventaris aktif RS SIAGA AL-MUNAWWARAH</>
@@ -398,15 +435,15 @@ export default function AsetList() {
                     />
                 </div>
 
-                {/* Filter Unit (hanya untuk admin) */}
-                {isAsetAdmin && (
+                {/* Filter Unit (Admin, Financial Viewer, atau Kasi dengan unit bawahan) */}
+                {canFilterUnits && (
                     <select
                         className="aset-select"
                         value={selectedUnit}
                         onChange={e => { setSelectedUnit(e.target.value); setSelectedRuangan(''); setPage(1); }}
                     >
                         <option value="">Semua Unit</option>
-                        {units.map(u => (
+                        {visibleUnits.map(u => (
                             <option key={u.id} value={u.id}>{u.nama}</option>
                         ))}
                     </select>
@@ -681,8 +718,8 @@ export default function AsetList() {
                                                 <Eye size={14} />
                                             </button>
 
-                                            {/* Edit: Admin selalu boleh; Unit pengaju boleh selama masih menunggu_verifikasi / ditolak */}
-                                            {(isAsetAdmin || (Number(item.unit) === Number(userUnitId) && ['menunggu_verifikasi', 'ditolak'].includes(item.status_verifikasi))) && (
+                                            {/* Edit: Admin selalu boleh; Unit/Kasi pengaju boleh selama masih menunggu_verifikasi / ditolak */}
+                                            {(isAsetAdmin || (canAccessAsetUnit(user, item.unit) && ['menunggu_verifikasi', 'ditolak'].includes(item.status_verifikasi))) && (
                                                 <button
                                                     type="button"
                                                     className="aset-icon-action is-info"
@@ -694,13 +731,13 @@ export default function AsetList() {
                                                 </button>
                                             )}
 
-                                            {/* Hapus: Hanya Admin Aset */}
-                                            {isAsetAdmin && (
+                                            {/* Hapus: Hanya Super Admin */}
+                                            {isSuperAdmin && (
                                                 <button
                                                     type="button"
                                                     className="aset-icon-action is-danger"
                                                     onClick={() => handleDelete(item)}
-                                                    title="Hapus Aset"
+                                                    title="Hapus Aset (Super Admin)"
                                                     aria-label="Hapus Aset"
                                                 >
                                                     <Trash2 size={14} />
@@ -865,6 +902,45 @@ export default function AsetList() {
                                             />
                                         </div>
                                     )}
+                                </div>
+
+                                <div className="aset-form-grid-2" style={{ marginBottom: '12px' }}>
+                                    <div className="aset-form-group" style={{ margin: 0 }}>
+                                        <label className="aset-form-label">Tanggal Perolehan (Opsional)</label>
+                                        <div style={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
+                                            <DateField
+                                                value={verifyBulanPerolehan}
+                                                onChange={val => setVerifyBulanPerolehan(val)}
+                                                placeholder="Pilih tanggal..."
+                                            />
+                                            {verifyBulanPerolehan && (
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setVerifyBulanPerolehan('')}
+                                                    className="aset-modal-close"
+                                                    style={{ position: 'absolute', right: '6px', padding: '2px', opacity: 0.75 }}
+                                                    title="Kosongkan tanggal perolehan"
+                                                    aria-label="Kosongkan tanggal perolehan"
+                                                >
+                                                    <X size={13} />
+                                                </button>
+                                            )}
+                                        </div>
+                                    </div>
+                                    <div className="aset-form-group" style={{ margin: 0 }}>
+                                        <label className="aset-form-label">Nominal Perolehan (Rp) (Opsional)</label>
+                                        <input
+                                            type="text"
+                                            className="aset-form-input"
+                                            placeholder="Rp 0"
+                                            value={verifyHargaDisplay}
+                                            onChange={e => {
+                                                const { display, raw } = handleRupiahInputChange(e.target.value);
+                                                setVerifyHargaDisplay(display);
+                                                setVerifyHargaRaw(raw);
+                                            }}
+                                        />
+                                    </div>
                                 </div>
 
                                 <div className="aset-form-group" style={{ marginBottom: 0 }}>

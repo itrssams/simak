@@ -260,8 +260,13 @@ export default function AsetJenis() {
         setSaving(true);
         try {
             if (editItem) {
-                await api.patch(`/aset/jenis/${editItem.id}/`, modalData);
-                toast.success(`Jenis barang ${modalData.nama} berhasil diperbarui.`);
+                const res = await api.patch(`/aset/jenis/${editItem.id}/`, modalData);
+                const syncedCount = Number(res.data?.updated_aset_count || 0);
+                toast.success(
+                    syncedCount > 0
+                        ? `Jenis barang ${modalData.nama} berhasil diperbarui (${syncedCount} kode aset ikut disesuaikan).`
+                        : `Jenis barang ${modalData.nama} berhasil diperbarui.`
+                );
             } else {
                 await api.post('/aset/jenis/', modalData);
                 toast.success(`Jenis barang ${modalData.nama} berhasil ditambahkan.`);
@@ -538,7 +543,8 @@ export default function AsetJenis() {
                                         required
                                     />
                                     <span style={{ fontSize: '10.5px', color: '#94a3b8', marginTop: '2px', display: 'block' }}>
-                                        Digunakan pada pembentukan kode aset fisik, contoh: <code>PE.AC.2026.0001</code>
+                                        Digunakan pada pembentukan kode aset fisik, contoh: <code>PE-AC-2026-0001</code>
+                                        {editItem ? ' • Jika singkatan atau kategori diubah, kode aset terkait ikut diperbarui.' : ''}
                                     </span>
                                 </div>
 

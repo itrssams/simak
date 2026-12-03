@@ -52,11 +52,15 @@ import IzinMeninggalkanKerja from './pages/SDM/IzinMeninggalkanKerja';
 import PresensiPegawai from './pages/SDM/PresensiPegawai';
 import SdmLayout from './pages/SDM/SdmLayout';
 import './pages/Aset/Aset.css';
+import AsetLayout from './pages/Aset/AsetLayout';
 import AsetDashboard from './pages/Aset/AsetDashboard';
 import AsetList from './pages/Aset/AsetList';
 import AsetRuangan from './pages/Aset/AsetRuangan';
 import AsetLaporan from './pages/Aset/AsetLaporan';
 import AsetPerbaikan from './pages/Aset/AsetPerbaikan';
+import AsetPemeliharaan from './pages/Aset/AsetPemeliharaan';
+import AsetMutasiPeminjaman from './pages/Aset/AsetMutasiPeminjaman';
+import AsetPenghapusan from './pages/Aset/AsetPenghapusan';
 import AsetJenis from './pages/Aset/AsetJenis';
 import { isAsetManagerUser } from './pages/Aset/asetPermissions';
 import LoadingScreen from './components/LoadingScreen';
@@ -71,7 +75,7 @@ const isDirekturUp = (u) => u?.is_superuser || ['wakil_direktur', 'direktur'].in
 const isIT = (u) => u?.is_superuser || u?.is_it;
 const isKeuangan = (u) => u?.is_superuser || u?.is_keuangan;
 const isLogistik = (u) => u?.is_superuser || u?.is_logistik || u?.view_logistik;
-const canAset = (u) => Boolean(u?.is_superuser || u?.is_aset_admin || u?.akses_aset || isManajerUp(u) || isAsetManagerUser(u) || u?.unit);
+const canAset = (u) => Boolean(u?.is_superuser || u?.is_aset_admin || u?.akses_aset || u?.can_handle_aset_perbaikan || isManajerUp(u) || isAsetManagerUser(u) || u?.unit);
 const isAsetAdminOnly = (u) => isAsetManagerUser(u);
 const canCatatanUtang = (u) => u?.is_superuser || u?.akses_catatan_utang;
 const canAkuntansi = (u) => Boolean(u?.is_superuser || u?.is_akuntansi || u?.is_keuangan || isManajerUp(u));
@@ -214,12 +218,15 @@ const AppRoutes = () => {
             <Route path="/permintaan-barang" element={<Navigate to="/amprahan" replace />} />
 
             {/* Modul Manajemen Aset */}
-            <Route path="/aset" element={<ProtectedRoute allow={canAset}><AsetDashboard /></ProtectedRoute>} />
-            <Route path="/aset/daftar" element={<ProtectedRoute allow={canAset}><AsetList /></ProtectedRoute>} />
-            <Route path="/aset/perbaikan" element={<ProtectedRoute allow={canAset}><AsetPerbaikan /></ProtectedRoute>} />
-            <Route path="/aset/jenis" element={<ProtectedRoute allow={isAsetAdminOnly}><AsetJenis /></ProtectedRoute>} />
-            <Route path="/aset/ruangan" element={<ProtectedRoute allow={isAsetAdminOnly}><AsetRuangan /></ProtectedRoute>} />
-            <Route path="/aset/laporan" element={<ProtectedRoute allow={(u) => isAsetAdminOnly(u) || Boolean(u?.is_akuntansi)}><AsetLaporan /></ProtectedRoute>} />
+            <Route path="/aset" element={<ProtectedRoute allow={canAset}><AsetLayout><AsetDashboard /></AsetLayout></ProtectedRoute>} />
+            <Route path="/aset/daftar" element={<ProtectedRoute allow={canAset}><AsetLayout><AsetList /></AsetLayout></ProtectedRoute>} />
+            <Route path="/aset/perbaikan" element={<ProtectedRoute allow={canAset}><AsetLayout><AsetPerbaikan /></AsetLayout></ProtectedRoute>} />
+            <Route path="/aset/pemeliharaan" element={<ProtectedRoute allow={canAset}><AsetLayout><AsetPemeliharaan /></AsetLayout></ProtectedRoute>} />
+            <Route path="/aset/mutasi-peminjaman" element={<ProtectedRoute allow={canAset}><AsetLayout><AsetMutasiPeminjaman /></AsetLayout></ProtectedRoute>} />
+            <Route path="/aset/penghapusan" element={<ProtectedRoute allow={canAset}><AsetLayout><AsetPenghapusan /></AsetLayout></ProtectedRoute>} />
+            <Route path="/aset/jenis" element={<ProtectedRoute allow={isAsetAdminOnly}><AsetLayout><AsetJenis /></AsetLayout></ProtectedRoute>} />
+            <Route path="/aset/ruangan" element={<ProtectedRoute allow={isAsetAdminOnly}><AsetLayout><AsetRuangan /></AsetLayout></ProtectedRoute>} />
+            <Route path="/aset/laporan" element={<ProtectedRoute allow={(u) => isAsetAdminOnly(u) || Boolean(u?.is_akuntansi)}><AsetLayout><AsetLaporan /></AsetLayout></ProtectedRoute>} />
             <Route path="/laporan/logistik" element={<Navigate to="/logistik/laporan" replace />} />
 
             {/* Lainnya */}

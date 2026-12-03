@@ -1,7 +1,31 @@
+import calendar
 from datetime import date
 from decimal import Decimal, ROUND_HALF_UP
+from django.db import transaction
 from django.utils import timezone
-from .models import Aset, AsetRiwayat
+from .models import Aset, AsetKategori, AsetRiwayat
+
+
+def add_months(source_date, months):
+    """Menambahkan sejumlah bulan ke tanggal secara aman terhadap akhir bulan."""
+    if not source_date or not months:
+        return source_date
+    total_months = (source_date.year * 12 + (source_date.month - 1)) + int(months)
+    year = total_months // 12
+    month = (total_months % 12) + 1
+    day = min(source_date.day, calendar.monthrange(year, month)[1])
+    return date(year, month, day)
+
+
+def map_kelayakan_to_kondisi_pedoman(status_kelayakan):
+    """Memetakan Grade A-E internal ke 3 kategori kondisi Pedoman Manajemen Aset."""
+    if status_kelayakan in ('A', 'B'):
+        return 'Baik'
+    if status_kelayakan in ('C', 'D'):
+        return 'Rusak Ringan'
+    if status_kelayakan == 'E':
+        return 'Rusak Berat'
+    return 'Baik'
 
 
 def hitung_penyusutan_aset(aset, target_date=None):
@@ -194,15 +218,25 @@ def _resolve_kode_aset_year(tahun=None):
         return timezone.now().year
 
 
-def generate_kode_aset(jenis, tahun=None):
+def _resolve_aset_kode_year(aset):
+    """Menentukan tahun kode aset: prioritas tahun bulan_perolehan, fallback tahun created_at / saat ini."""
+    ref = aset.bulan_perolehan if aset.bulan_perolehan is not None else getattr(aset, 'created_at', None)
+    return _resolve_kode_aset_year(ref)
+
+
+def generate_kode_aset(jenis, tahun=None, exclude_id=None, kategori_kode=None):
     """
-    Format otomatis: [KATEGORI].[JENIS].[TAHUN].[0001]
-    Contoh: PE.AC.2026.0001, PE.TV.2026.0015, AM.USG.2026.0002
+    Format otomatis: [KATEGORI]-[JENIS]-[TAHUN]-[0001]
+    Contoh: PE-AC-2026-0001, PE-TV-2026-0015, AM-USG-2026-0002
     Nomor urut dimulai dari 0001 dan reset setiap ganti tahun per jenis aset.
     """
     tahun_int = _resolve_kode_aset_year(tahun)
-    prefix = f'{jenis.kategori.kode}.{jenis.kode}.{tahun_int}.'
-    existing_kodes = Aset.objects.filter(kode_aset__startswith=prefix).values_list('kode_aset', flat=True)
+    kat_kode = kategori_kode or jenis.kategori.kode
+    prefix = f'{kat_kode}-{jenis.kode}-{tahun_int}-'
+    existing_qs = Aset.objects.filter(kode_aset__startswith=prefix)
+    if exclude_id is not None:
+        existing_qs = existing_qs.exclude(pk=exclude_id)
+    existing_kodes = existing_qs.values_list('kode_aset', flat=True)
 
     max_num = 0
     prefix_len = len(prefix)
@@ -215,6 +249,106 @@ def generate_kode_aset(jenis, tahun=None):
 
     next_num = max_num + 1
     return f'{prefix}{next_num:04d}'
+
+
+def sync_kode_aset_for_asset_change(aset, jenis_lama=None, bulan_perolehan_lama=None):
+    """
+    Menyesuaikan kode_aset secara otomatis bila tahun perolehan (bulan_perolehan)
+    atau jenis barang berubah sehingga prefix [KATEGORI]-[JENIS]-[TAHUN]- tidak lagi sesuai.
+    """
+    jenis_lama_id = jenis_lama.pk if hasattr(jenis_lama, 'pk') else jenis_lama
+    jenis_changed = jenis_lama_id is not None and jenis_lama_id != aset.jenis_id
+    bulan_changed = bulan_perolehan_lama != aset.bulan_perolehan
+    if not jenis_changed and not bulan_changed:
+        return False, aset.kode_aset, aset.kode_aset
+
+    jenis_obj = aset.jenis
+    kat_kode = AsetKategori.objects.values_list('kode', flat=True).get(pk=jenis_obj.kategori_id)
+    target_year = _resolve_aset_kode_year(aset)
+    expected_prefix = f'{kat_kode}-{jenis_obj.kode}-{target_year}-'
+    old_kode = (aset.kode_aset or '').strip()
+
+    if old_kode.startswith(expected_prefix):
+        return False, old_kode, old_kode
+
+    new_kode = generate_kode_aset(
+        jenis_obj,
+        tahun=target_year,
+        exclude_id=aset.pk,
+        kategori_kode=kat_kode,
+    )
+    aset.kode_aset = new_kode
+    aset.save(update_fields=['kode_aset', 'updated_at'])
+    return True, old_kode, new_kode
+
+
+def sync_kode_aset_for_jenis(jenis, old_kategori_kode, old_jenis_kode, new_kategori_kode=None, user=None):
+    """
+    Memperbarui kode_aset seluruh aset terkait saat kode singkatan atau kategori pada Master Jenis berubah.
+    Mendukung pemisah '-' (baru) maupun '.' (legacy) pada prefix lama, serta membiarkan kode khusus/manual utuh.
+    """
+    new_kat_kode = new_kategori_kode or AsetKategori.objects.values_list('kode', flat=True).get(pk=jenis.kategori_id)
+    old_dash_prefix = f'{old_kategori_kode}-{old_jenis_kode}-'
+    old_dot_prefix = f'{old_kategori_kode}.{old_jenis_kode}.'
+    new_prefix = f'{new_kat_kode}-{jenis.kode}-'
+    if old_dash_prefix == new_prefix:
+        return 0
+
+    updated_count = 0
+    old_prefixes_upper = (
+        (old_dash_prefix.upper(), len(old_dash_prefix)),
+        (old_dot_prefix.upper(), len(old_dot_prefix)),
+    )
+
+    with transaction.atomic():
+        assets = list(Aset.objects.select_for_update().filter(jenis=jenis).order_by('id'))
+        for aset in assets:
+            current_kode = (aset.kode_aset or '').strip()
+            current_upper = current_kode.upper()
+            matched_len = None
+            for pref_upper, plen in old_prefixes_upper:
+                if current_upper.startswith(pref_upper):
+                    matched_len = plen
+                    break
+            if matched_len is None:
+                continue
+
+            rest = current_kode[matched_len:].replace('.', '-')
+            candidate = f'{new_prefix}{rest}'
+            if Aset.objects.filter(kode_aset__iexact=candidate).exclude(pk=aset.pk).exists():
+                rest_parts = rest.split('-')
+                if len(rest_parts) >= 2 and len(rest_parts[0]) == 4 and rest_parts[0].isdigit():
+                    target_year = int(rest_parts[0])
+                else:
+                    target_year = _resolve_aset_kode_year(aset)
+                new_kode = generate_kode_aset(
+                    jenis,
+                    tahun=target_year,
+                    exclude_id=aset.pk,
+                    kategori_kode=new_kat_kode,
+                )
+            else:
+                new_kode = candidate
+
+            if new_kode == current_kode:
+                continue
+
+            aset.kode_aset = new_kode
+            aset.save(update_fields=['kode_aset', 'updated_at'])
+            AsetRiwayat.objects.create(
+                aset=aset,
+                aksi='update_data',
+                status_kelayakan_lama=aset.status_kelayakan,
+                status_kelayakan_baru=aset.status_kelayakan,
+                catatan=(
+                    f'Kode aset otomatis diperbarui dari {current_kode} menjadi {new_kode} '
+                    f'karena perubahan Master Jenis ({old_kategori_kode}-{old_jenis_kode} -> {new_kat_kode}-{jenis.kode}).'
+                ),
+                dilakukan_oleh=user,
+            )
+            updated_count += 1
+
+    return updated_count
 
 
 def catat_riwayat_kelayakan(aset, status_baru, user, status_lama=None, catatan='', foto=None):

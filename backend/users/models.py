@@ -38,6 +38,25 @@ class Unit(models.Model):
             curr = curr.parent
         return ancestors
 
+    def get_descendant_ids(self, include_self=True):
+        """Mengambil daftar ID unit ini beserta seluruh unit turunan aktif di bawahnya."""
+        children_map = {}
+        for uid, pid in Unit.objects.filter(is_active=True).values_list('id', 'parent_id'):
+            children_map.setdefault(pid, []).append(uid)
+
+        result = []
+        visited = set()
+        queue = [self.id]
+        while queue:
+            curr_id = queue.pop(0)
+            if curr_id in visited:
+                continue
+            visited.add(curr_id)
+            if include_self or curr_id != self.id:
+                result.append(curr_id)
+            queue.extend(children_map.get(curr_id, []))
+        return result
+
 
 class User(AbstractUser):
     ROLE_CHOICES = [

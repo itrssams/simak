@@ -35,6 +35,8 @@ class UserSerializer(serializers.ModelSerializer):
     unit_nama  = serializers.CharField(source='unit.nama', read_only=True)
     foto       = serializers.SerializerMethodField()
     is_approver = serializers.SerializerMethodField()
+    aset_accessible_unit_ids = serializers.SerializerMethodField()
+    can_handle_aset_perbaikan = serializers.SerializerMethodField()
 
     class Meta:
         model  = User
@@ -45,6 +47,7 @@ class UserSerializer(serializers.ModelSerializer):
             'view_petty_cash', 'view_kas_besar', 'view_logistik',
             'is_logistik', 'is_akuntansi', 'is_sdm', 'is_aset_admin', 'akses_aset', 'unit', 'unit_nama',
             'foto', 'is_active', 'is_staff', 'is_superuser', 'date_joined', 'is_approver',
+            'aset_accessible_unit_ids', 'can_handle_aset_perbaikan',
         ]
         read_only_fields = ['id', 'date_joined']
 
@@ -52,6 +55,14 @@ class UserSerializer(serializers.ModelSerializer):
         if obj.is_superuser or obj.role in ('direktur', 'wakil_direktur', 'manajer', 'kepala_seksi', 'koordinator'):
             return True
         return hasattr(obj, 'unit_yang_dipimpin') and obj.unit_yang_dipimpin.filter(is_active=True).exists()
+
+    def get_aset_accessible_unit_ids(self, obj):
+        from aset.serializers import get_aset_accessible_unit_ids
+        return get_aset_accessible_unit_ids(obj)
+
+    def get_can_handle_aset_perbaikan(self, obj):
+        from aset.serializers import can_handle_aset_perbaikan
+        return can_handle_aset_perbaikan(obj)
 
     def get_foto(self, obj):
         if not obj.foto:

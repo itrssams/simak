@@ -2,6 +2,7 @@ from rest_framework import viewsets, status
 from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated
+from rest_framework.parsers import MultiPartParser, FormParser
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from django.db.models import Q
 from django.db import transaction
@@ -10,9 +11,11 @@ from django.http import HttpResponse
 from django.contrib.auth import get_user_model
 from datetime import datetime, date, timedelta
 import calendar
+import zipfile
 import openpyxl
 from openpyxl.styles import Font, Alignment, PatternFill, Border, Side
 from openpyxl.utils import get_column_letter
+from openpyxl.utils.exceptions import InvalidFileException
 
 User = get_user_model()
 
@@ -42,6 +45,7 @@ from .services.jadwal_service import (
     kelompok_shift_untuk,
     validate_shift_for_pegawai,
     rebuild_jadwal_final,
+    parse_and_import_master_excel,
 )
 from .services.automation_config import (
     build_runtime_status_payload,
@@ -955,7 +959,7 @@ class KaryawanMesinMappingViewSet(viewsets.ModelViewSet):
 
 
 class LogPresensiViewSet(viewsets.ReadOnlyModelViewSet):
-    queryset = LogPresensi.objects.select_related('pegawai', 'user', 'mesin').all()
+    queryset = LogPresensi.objects.select_related('pegawai', 'user', 'user__unit', 'mesin').all()
     serializer_class = LogPresensiSerializer
     permission_classes = [IsAuthenticated]
 
@@ -1076,11 +1080,20 @@ class LogPresensiViewSet(viewsets.ReadOnlyModelViewSet):
 
         if has_identity_filter:
             return qs.order_by('waktu')
-        return qs.order_by('-waktu')
+        ordered = qs.order_by('-waktu')
+        # Batasi jumlah log default jika tidak ada filter tanggal spesifik agar tidak dump ribuan baris
+        if not tanggal and not self.request.query_params.get('all'):
+            try:
+                limit = int(self.request.query_params.get('limit', 500))
+                limit = max(1, min(limit, 2000))
+            except (ValueError, TypeError):
+                limit = 500
+            return ordered[:limit]
+        return ordered
 
 
 class PresensiHarianViewSet(viewsets.ReadOnlyModelViewSet):
-    queryset = PresensiHarian.objects.select_related('user', 'user__unit', 'izin_keluar').all()
+    queryset = PresensiHarian.objects.select_related('pegawai', 'shift', 'user', 'user__unit', 'izin_keluar').all()
     serializer_class = PresensiHarianSerializer
     permission_classes = [IsAuthenticated]
 
@@ -2109,7 +2122,7 @@ class JadwalDinasViewSet(viewsets.ModelViewSet):
         if pegawai_id:
             qs = qs.filter(pegawai_id=pegawai_id)
         if unit:
-            qs = qs.filter(pegawai__unit_kerja__icontains=unit)
+            qs = qs.filter(pegawai__unit_kerja__iexact=unit.strip())
         if kategori:
             qs = qs.filter(pegawai__kategori=kategori)
         if tanggal:
@@ -2164,10 +2177,11 @@ class JadwalDinasViewSet(viewsets.ModelViewSet):
                 'is_sunday': weekday_idx == 6,
             })
 
-        # Filter Pegawai
+        # Filter Pegawai (unit pakai exact case-insensitive agar 'IT' tidak mencocokkan 'Security')
         pegawai_qs = Pegawai.objects.filter(is_active=True)
         if unit:
-            pegawai_qs = pegawai_qs.filter(Q(unit_kerja__icontains=unit) | Q(jabatan__icontains=unit))
+            unit_clean = unit.strip()
+            pegawai_qs = pegawai_qs.filter(Q(unit_kerja__iexact=unit_clean) | Q(jabatan__iexact=unit_clean))
         if kategori:
             pegawai_qs = pegawai_qs.filter(kategori=kategori)
         if search:
@@ -2177,26 +2191,57 @@ class JadwalDinasViewSet(viewsets.ModelViewSet):
                 Q(jabatan__icontains=search) |
                 Q(unit_kerja__icontains=search)
             )
-        pegawai_list = list(pegawai_qs.order_by('unit_kerja', 'nama'))
-        pegawai_ids = [p.id for p in pegawai_list]
+        compact = str(request.query_params.get('compact', '')).lower() in ('1', 'true', 'yes')
 
+        pegawai_list = list(
+            pegawai_qs.order_by('unit_kerja', 'nama').values(
+                'id', 'nama', 'pin', 'unit_kerja', 'jabatan', 'kategori'
+            )
+        )
+        pegawai_ids = [p['id'] for p in pegawai_list]
+
+        # Preload seluruh metadata Shift sekali saja (ringan & menghindari N*31 duplikasi objek ORM)
+        shifts_by_id = {}
+        shifts_meta = {}
+        for s in Shift.objects.all().values(
+            'id', 'kode', 'nama', 'warna', 'is_overnight', 'is_libur',
+            'jam_masuk', 'jam_pulang', 'batas_tepat_waktu'
+        ):
+            meta = {
+                'id': s['id'],
+                'kode': s['kode'],
+                'nama': s['nama'],
+                'warna': s['warna'],
+                'is_overnight': s['is_overnight'],
+                'is_libur': s['is_libur'],
+                'jam_masuk': s['jam_masuk'].strftime('%H:%M') if s['jam_masuk'] else None,
+                'jam_pulang': s['jam_pulang'].strftime('%H:%M') if s['jam_pulang'] else None,
+                'batas_tepat_waktu': s['batas_tepat_waktu'].strftime('%H:%M') if s['batas_tepat_waktu'] else None,
+            }
+            shifts_by_id[s['id']] = meta
+            shifts_meta[str(s['id'])] = meta
+
+        jenis_koreksi_labels = dict(JadwalKoreksi.JENIS_CHOICES)
         jadwal_map = {}
         if mode == 'master':
             master_qs = JadwalMaster.objects.filter(
                 pegawai_id__in=pegawai_ids,
                 tanggal__year=tahun,
                 tanggal__month=bulan
-            ).select_related('shift')
+            ).values('id', 'pegawai_id', 'tanggal', 'shift_id', 'catatan')
             for jm in master_qs:
-                jadwal_map[(jm.pegawai_id, jm.tanggal.day)] = jm
+                jadwal_map[(jm['pegawai_id'], jm['tanggal'].day)] = jm
         else:
             jadwal_qs = JadwalDinas.objects.filter(
                 pegawai_id__in=pegawai_ids,
                 tanggal__year=tahun,
                 tanggal__month=bulan
-            ).select_related('shift', 'shift_master', 'koreksi')
+            ).values(
+                'id', 'pegawai_id', 'tanggal', 'shift_id', 'shift_master_id',
+                'sumber', 'koreksi_id', 'koreksi__jenis', 'koreksi__alasan', 'catatan'
+            )
             for jd in jadwal_qs:
-                jadwal_map[(jd.pegawai_id, jd.tanggal.day)] = jd
+                jadwal_map[(jd['pegawai_id'], jd['tanggal'].day)] = jd
 
         pegawai_rows = []
         grand_total_assignments = 0
@@ -2208,73 +2253,104 @@ class JadwalDinasViewSet(viewsets.ModelViewSet):
             total_libur = 0
             total_koreksi_row = 0
             shift_counts = {}
-            kelompok_p = kelompok_shift_untuk(p)
+            kelompok_p = kelompok_shift_untuk(p['kategori'])
+            pid = p['id']
 
             for d in range(1, total_days + 1):
-                rec = jadwal_map.get((p.id, d))
+                rec = jadwal_map.get((pid, d))
                 if rec:
+                    s_meta = shifts_by_id.get(rec['shift_id'])
+                    if not s_meta:
+                        row_shifts[str(d)] = None
+                        continue
                     grand_total_assignments += 1
-                    s = rec.shift
-                    kode = s.kode
+                    kode = s_meta['kode']
                     shift_counts[kode] = shift_counts.get(kode, 0) + 1
-                    if s.is_libur:
+                    if s_meta['is_libur']:
                         total_libur += 1
                     else:
                         total_kerja += 1
 
                     if mode == 'master':
-                        row_shifts[str(d)] = {
-                            'id': rec.id,
-                            'shift_id': s.id,
-                            'kode': s.kode,
-                            'nama': s.nama,
-                            'warna': s.warna,
-                            'is_overnight': s.is_overnight,
-                            'is_libur': s.is_libur,
-                            'jam_masuk': s.jam_masuk.strftime('%H:%M') if s.jam_masuk else None,
-                            'jam_pulang': s.jam_pulang.strftime('%H:%M') if s.jam_pulang else None,
-                            'batas_tepat_waktu': s.batas_tepat_waktu.strftime('%H:%M') if s.batas_tepat_waktu else None,
-                            'catatan': rec.catatan,
-                            'sumber': 'master',
-                        }
+                        if compact:
+                            cell_obj = {'id': rec['id'], 's': rec['shift_id']}
+                            if rec['catatan']:
+                                cell_obj['c'] = rec['catatan']
+                            row_shifts[str(d)] = cell_obj
+                        else:
+                            row_shifts[str(d)] = {
+                                'id': rec['id'],
+                                'shift_id': s_meta['id'],
+                                'kode': s_meta['kode'],
+                                'nama': s_meta['nama'],
+                                'warna': s_meta['warna'],
+                                'is_overnight': s_meta['is_overnight'],
+                                'is_libur': s_meta['is_libur'],
+                                'jam_masuk': s_meta['jam_masuk'],
+                                'jam_pulang': s_meta['jam_pulang'],
+                                'batas_tepat_waktu': s_meta['batas_tepat_waktu'],
+                                'catatan': rec['catatan'],
+                                'sumber': 'master',
+                            }
                     else:
-                        is_kor = (rec.sumber == 'koreksi')
+                        is_kor = (rec['sumber'] == 'koreksi')
                         if is_kor:
                             grand_total_koreksi += 1
                             total_koreksi_row += 1
-                        sm = rec.shift_master
-                        kor = rec.koreksi
-                        row_shifts[str(d)] = {
-                            'id': rec.id,
-                            'shift_id': s.id,
-                            'kode': s.kode,
-                            'nama': s.nama,
-                            'warna': s.warna,
-                            'is_overnight': s.is_overnight,
-                            'is_libur': s.is_libur,
-                            'jam_masuk': s.jam_masuk.strftime('%H:%M') if s.jam_masuk else None,
-                            'jam_pulang': s.jam_pulang.strftime('%H:%M') if s.jam_pulang else None,
-                            'batas_tepat_waktu': s.batas_tepat_waktu.strftime('%H:%M') if s.batas_tepat_waktu else None,
-                            'catatan': rec.catatan,
-                            'sumber': rec.sumber,
-                            'shift_master_id': sm.id if sm else None,
-                            'shift_master_kode': sm.kode if sm else None,
-                            'shift_master_nama': sm.nama if sm else None,
-                            'koreksi_id': kor.id if kor else None,
-                            'jenis_koreksi': kor.jenis if kor else None,
-                            'jenis_koreksi_label': kor.get_jenis_display() if kor else None,
-                            'alasan': kor.alasan if kor else '',
-                        }
+                        sm_id = rec['shift_master_id']
+                        sm_meta = shifts_by_id.get(sm_id) if sm_id else None
+                        kor_jenis = rec['koreksi__jenis']
+                        kor_label = jenis_koreksi_labels.get(kor_jenis) if kor_jenis else None
+                        kor_alasan = rec['koreksi__alasan'] or ''
+                        if compact:
+                            cell_obj = {'id': rec['id'], 's': rec['shift_id']}
+                            if is_kor:
+                                cell_obj['k'] = 1
+                                if sm_id:
+                                    cell_obj['m'] = sm_id
+                                if rec['koreksi_id']:
+                                    cell_obj['kid'] = rec['koreksi_id']
+                                if kor_jenis:
+                                    cell_obj['jk'] = kor_jenis
+                                    cell_obj['jkl'] = kor_label
+                                if kor_alasan:
+                                    cell_obj['al'] = kor_alasan
+                            if rec['catatan']:
+                                cell_obj['c'] = rec['catatan']
+                            row_shifts[str(d)] = cell_obj
+                        else:
+                            row_shifts[str(d)] = {
+                                'id': rec['id'],
+                                'shift_id': s_meta['id'],
+                                'kode': s_meta['kode'],
+                                'nama': s_meta['nama'],
+                                'warna': s_meta['warna'],
+                                'is_overnight': s_meta['is_overnight'],
+                                'is_libur': s_meta['is_libur'],
+                                'jam_masuk': s_meta['jam_masuk'],
+                                'jam_pulang': s_meta['jam_pulang'],
+                                'batas_tepat_waktu': s_meta['batas_tepat_waktu'],
+                                'catatan': rec['catatan'],
+                                'sumber': rec['sumber'],
+                                'shift_master_id': sm_meta['id'] if sm_meta else None,
+                                'shift_master_kode': sm_meta['kode'] if sm_meta else None,
+                                'shift_master_nama': sm_meta['nama'] if sm_meta else None,
+                                'koreksi_id': rec['koreksi_id'],
+                                'jenis_koreksi': kor_jenis,
+                                'jenis_koreksi_label': kor_label,
+                                'alasan': kor_alasan,
+                            }
                 else:
-                    row_shifts[str(d)] = None
+                    if not compact:
+                        row_shifts[str(d)] = None
 
             pegawai_rows.append({
-                'id': p.id,
-                'nama': p.nama,
-                'pin': p.pin,
-                'unit_kerja': p.unit_kerja or '-',
-                'jabatan': p.jabatan or '-',
-                'kategori': p.kategori,
+                'id': pid,
+                'nama': p['nama'],
+                'pin': p['pin'],
+                'unit_kerja': p['unit_kerja'] or '-',
+                'jabatan': p['jabatan'] or '-',
+                'kategori': p['kategori'],
                 'kelompok': kelompok_p,
                 'shifts': row_shifts,
                 'stats': {
@@ -2285,10 +2361,11 @@ class JadwalDinasViewSet(viewsets.ModelViewSet):
                 }
             })
 
-        return Response({
+        payload = {
             'bulan': bulan,
             'tahun': tahun,
             'mode': mode,
+            'compact': compact,
             'total_days': total_days,
             'days': days_meta,
             'pegawai_rows': pegawai_rows,
@@ -2297,7 +2374,10 @@ class JadwalDinasViewSet(viewsets.ModelViewSet):
                 'total_assignments': grand_total_assignments,
                 'total_koreksi': grand_total_koreksi,
             }
-        })
+        }
+        if compact:
+            payload['shifts_meta'] = shifts_meta
+        return Response(payload)
 
     @action(detail=False, methods=['post'])
     def update_cell(self, request):
@@ -2437,7 +2517,7 @@ class JadwalDinasViewSet(viewsets.ModelViewSet):
 
         src_qs = JadwalMaster.objects.filter(tanggal__year=from_tahun, tanggal__month=from_bulan)
         if unit:
-            src_qs = src_qs.filter(pegawai__unit_kerja__icontains=unit)
+            src_qs = src_qs.filter(pegawai__unit_kerja__iexact=unit.strip())
 
         src_list = list(src_qs)
         if not src_list:
@@ -2450,7 +2530,7 @@ class JadwalDinasViewSet(viewsets.ModelViewSet):
             if overwrite:
                 dst_del_qs = JadwalMaster.objects.filter(tanggal__year=to_tahun, tanggal__month=to_bulan)
                 if unit:
-                    dst_del_qs = dst_del_qs.filter(pegawai__unit_kerja__icontains=unit)
+                    dst_del_qs = dst_del_qs.filter(pegawai__unit_kerja__iexact=unit.strip())
                 dst_del_qs.delete()
 
             existing_dst = set(
@@ -2496,6 +2576,75 @@ class JadwalDinasViewSet(viewsets.ModelViewSet):
             'detail': f'Berhasil menyalin {len(new_items)} Jadwal Master ke bulan {to_bulan}/{to_tahun} dan memperbarui Jadwal Final.',
             'copied_count': len(new_items)
         })
+
+    @action(
+        detail=False,
+        methods=['post'],
+        url_path='import_master_excel',
+        parser_classes=[MultiPartParser, FormParser],
+    )
+    def import_master_excel(self, request):
+        """
+        Import Jadwal Master bulanan dari sheet 'MASTER' pada file Excel (.xlsm / .xlsx) SDM,
+        mendukung mode preview (dry_run=true) dan sinkronisasi otomatis ke Jadwal Final.
+        """
+        if not has_sdm_access(request.user):
+            raise PermissionDenied('Hanya staf SDM / Superuser yang dapat mengimpor Jadwal Master.')
+
+        uploaded = request.FILES.get('file')
+        if not uploaded:
+            return Response(
+                {'detail': 'File Excel (.xlsm / .xlsx) wajib diunggah.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        filename = (uploaded.name or '').lower()
+        if not (filename.endswith('.xlsx') or filename.endswith('.xlsm')):
+            return Response(
+                {'detail': 'Format file tidak didukung. Gunakan file Excel (.xlsx atau .xlsm).'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        if uploaded.size and uploaded.size > 20 * 1024 * 1024:
+            return Response(
+                {'detail': 'Ukuran file terlalu besar (maksimal 20 MB).'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        bulan = None
+        tahun = None
+        bulan_raw = request.data.get('bulan')
+        tahun_raw = request.data.get('tahun')
+        try:
+            if bulan_raw is not None and str(bulan_raw).strip() != '':
+                bulan = int(bulan_raw)
+            if tahun_raw is not None and str(tahun_raw).strip() != '':
+                tahun = int(tahun_raw)
+        except (ValueError, TypeError):
+            return Response(
+                {'detail': 'Parameter bulan atau tahun tidak valid.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        overwrite = str(request.data.get('overwrite', 'true')).strip().lower() not in ('false', '0', 'no')
+        dry_run = str(request.data.get('dry_run', 'false')).strip().lower() in ('true', '1', 'yes')
+
+        try:
+            result = parse_and_import_master_excel(
+                uploaded.read(),
+                user=request.user,
+                bulan=bulan,
+                tahun=tahun,
+                overwrite=overwrite,
+                dry_run=dry_run,
+            )
+        except (ValueError, KeyError, zipfile.BadZipFile, InvalidFileException) as exc:
+            return Response(
+                {'detail': str(exc) or 'Gagal membaca file Excel sheet MASTER.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        return Response(result, status=status.HTTP_200_OK)
 
     @action(detail=False, methods=['get'])
     def export_excel(self, request):
@@ -2935,7 +3084,7 @@ class JadwalKoreksiViewSet(viewsets.ModelViewSet):
         if jenis:
             qs = qs.filter(jenis=jenis)
         if unit:
-            qs = qs.filter(pegawai__unit_kerja__icontains=unit)
+            qs = qs.filter(pegawai__unit_kerja__iexact=unit.strip())
         if search:
             qs = qs.filter(
                 Q(pegawai__nama__icontains=search) |
