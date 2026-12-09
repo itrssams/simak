@@ -12,33 +12,77 @@ function Show-Header {
 function Test-Port {
     param([int]$Port)
     try {
-        return $null -ne (Get-NetTCPConnection -LocalPort $Port -ErrorAction SilentlyContinue)
+        $conns = Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue
+        return (@($conns).Count -gt 0)
     } catch {
         return $false
     }
 }
 
-function Get-PortPID {
+function Get-PortPIDs {
     param([int]$Port)
     try {
-        $conn = Get-NetTCPConnection -LocalPort $Port -ErrorAction SilentlyContinue
-        if ($conn) { return ($conn | Select-Object -First 1).OwningProcess }
-        return $null
+        $conns = Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue
+        if (-not $conns) { return @() }
+        return @($conns | Select-Object -ExpandProperty OwningProcess -Unique | Where-Object { $_ -and $_ -gt 0 })
     } catch {
-        return $null
+        return @()
     }
+}
+
+function Get-PortPID {
+    param([int]$Port)
+    $pids = @(Get-PortPIDs $Port)
+    if ($pids.Count -gt 0) { return $pids[0] }
+    return $null
 }
 
 function Stop-PortProcess {
     param([int]$Port)
-    $processId = Get-PortPID $Port
-    if ($processId) {
+    $targetPids = New-Object System.Collections.Generic.HashSet[int]
+
+    foreach ($procId in (Get-PortPIDs $Port)) {
+        $null = $targetPids.Add([int]$procId)
         try {
-            Stop-Process -Id $processId -Force
-            Start-Sleep -Seconds 2
+            $proc = Get-CimInstance Win32_Process -Filter "ProcessId=$procId" -ErrorAction SilentlyContinue
+            if ($proc -and $proc.ParentProcessId -and $proc.ParentProcessId -gt 0) {
+                $parent = Get-CimInstance Win32_Process -Filter "ProcessId=$($proc.ParentProcessId)" -ErrorAction SilentlyContinue
+                if ($parent -and $parent.Name -match '^(python|node)') {
+                    $null = $targetPids.Add([int]$parent.ProcessId)
+                }
+            }
+        } catch {}
+    }
+
+    if ($Port -eq 8900) {
+        try {
+            $waitressProcs = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
+                Where-Object { $_.CommandLine -and $_.CommandLine -like "*waitress*$Port*" }
+            foreach ($wp in $waitressProcs) {
+                if ($wp.ProcessId -and $wp.ProcessId -gt 0) {
+                    $null = $targetPids.Add([int]$wp.ProcessId)
+                }
+            }
+        } catch {}
+    }
+
+    if ($targetPids.Count -eq 0) { return }
+
+    foreach ($tid in $targetPids) {
+        try {
+            Stop-Process -Id $tid -Force -ErrorAction SilentlyContinue
         } catch {
-            Write-Host "Gagal menghentikan PID $processId" -ForegroundColor Red
+            Write-Host "Gagal menghentikan PID $tid" -ForegroundColor Red
         }
+    }
+
+    for ($i = 0; $i -lt 10; $i++) {
+        if (-not (Test-Port $Port)) { break }
+        Start-Sleep -Milliseconds 500
+    }
+
+    if (Test-Port $Port) {
+        Write-Host "Port $Port masih dipakai proses lain." -ForegroundColor Red
     }
 }
 
@@ -154,6 +198,7 @@ function Start-Production {
         $jawab = Read-Host "Restart Production? (Y/N)"
         if ($jawab -ieq "Y") {
             Stop-PortProcess 8900
+            if (Test-Port 8900) { Pause; return }
         } else { Pause; return }
     }
 
