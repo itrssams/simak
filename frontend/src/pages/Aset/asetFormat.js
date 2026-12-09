@@ -75,6 +75,53 @@ export const isAsetImageCandidate = (file) => {
     return ASET_IMAGE_EXT_RE.test(file.name || '');
 };
 
+const attachAsetFileMeta = (outFile, rawFile, compressed) => {
+    if (!outFile) return outFile;
+    const originalSize = Number(rawFile?.size ?? outFile.size ?? 0);
+    const finalSize = Number(outFile.size ?? 0);
+    const savedBytes = Math.max(0, originalSize - finalSize);
+    const savedPercent = originalSize > 0 ? Math.round((savedBytes / originalSize) * 100) : 0;
+    const isImage = isAsetImageCandidate(rawFile || outFile);
+    try {
+        Object.defineProperty(outFile, '_asetCompressionMeta', {
+            value: {
+                originalName: rawFile?.name || outFile.name,
+                finalName: outFile.name,
+                originalSize,
+                finalSize,
+                originalSizeText: formatFileSize(originalSize),
+                finalSizeText: formatFileSize(finalSize),
+                savedBytes,
+                savedPercent,
+                isImage,
+                compressed: Boolean(compressed && finalSize < originalSize),
+            },
+            configurable: true,
+        });
+    } catch {
+        // Fallback aman jika defineProperty dibatasi browser
+    }
+    return outFile;
+};
+
+export const getAsetFileMeta = (file) => {
+    if (!file) return null;
+    if (file._asetCompressionMeta) return file._asetCompressionMeta;
+    const size = Number(file.size ?? 0);
+    return {
+        originalName: file.name || 'file',
+        finalName: file.name || 'file',
+        originalSize: size,
+        finalSize: size,
+        originalSizeText: formatFileSize(size),
+        finalSizeText: formatFileSize(size),
+        savedBytes: 0,
+        savedPercent: 0,
+        isImage: isAsetImageCandidate(file),
+        compressed: false,
+    };
+};
+
 /**
  * Kompres file foto upload di sisi klien memakai utilitas global imageCompression.
  * Bila allowDocument=true, file non-gambar (PDF/Word/Excel) dibiarkan apa adanya.
@@ -90,7 +137,7 @@ export const prepareAsetImageFile = async (file, options = {}) => {
 
     if (!isAsetImageCandidate(file)) {
         if (allowDocument) {
-            return { file, compressed: false, error: null };
+            return { file: attachAsetFileMeta(file, file, false), compressed: false, error: null };
         }
         return { file: null, compressed: false, error: 'File harus berupa foto (JPEG, PNG, atau WebP).' };
     }
@@ -111,10 +158,13 @@ export const prepareAsetImageFile = async (file, options = {}) => {
             fileType: 'image/jpeg',
         });
         if (compressedFile && compressedFile.size > 0 && compressedFile.size < file.size) {
-            return { file: compressedFile, compressed: true, error: null };
+            const tagged = attachAsetFileMeta(compressedFile, file, true);
+            return { file: tagged, compressed: true, ...tagged._asetCompressionMeta, error: null };
         }
-        return { file, compressed: false, error: null };
+        const tagged = attachAsetFileMeta(file, file, false);
+        return { file: tagged, compressed: false, ...tagged._asetCompressionMeta, error: null };
     } catch {
-        return { file, compressed: false, error: null };
+        const tagged = attachAsetFileMeta(file, file, false);
+        return { file: tagged, compressed: false, ...tagged._asetCompressionMeta, error: null };
     }
 };

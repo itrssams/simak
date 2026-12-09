@@ -6,6 +6,7 @@ import { useToast } from '../../context/ToastContext';
 import DateField from '../../components/DateField';
 import useBodyScrollLock from './useBodyScrollLock';
 import { prepareAsetImageFile } from './asetFormat';
+import AsetFileMetaInfo from './AsetFileMetaInfo';
 import './Aset.css';
 
 export default function LaporPerbaikanModal({ isOpen, onClose, onSuccess, aset }) {
@@ -214,14 +215,11 @@ export default function LaporPerbaikanModal({ isOpen, onClose, onSuccess, aset }
                                         alt="Preview Kerusakan"
                                         style={{ width: '48px', height: '48px', objectFit: 'cover', borderRadius: '4px', border: '1px solid #334155' }}
                                     />
-                                    <div style={{ flex: 1, minWidth: 0 }}>
-                                        <div style={{ fontSize: '12px', fontWeight: 600, color: 'var(--gdg-text)', whiteSpace: 'nowrap', textOverflow: 'ellipsis', overflow: 'hidden' }}>
-                                            {fotoKerusakan?.name || 'Foto Kerusakan'}
-                                        </div>
-                                        <div style={{ fontSize: '10.5px', color: 'var(--gdg-muted)' }}>
-                                            {fotoKerusakan ? `${(fotoKerusakan.size / 1024).toFixed(0)} KB` : ''}
-                                        </div>
-                                    </div>
+                                    <AsetFileMetaInfo
+                                        file={fotoKerusakan}
+                                        titleColor="var(--gdg-text)"
+                                        fallbackTitle="Foto Kerusakan"
+                                    />
                                     <button
                                         type="button"
                                         onClick={handleRemoveFoto}

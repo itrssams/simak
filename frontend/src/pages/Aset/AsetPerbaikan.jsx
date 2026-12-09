@@ -23,6 +23,7 @@ import AsetMultiSelect from './AsetMultiSelect';
 import useBodyScrollLock from './useBodyScrollLock';
 import { isAsetManagerUser, canHandleAsetPerbaikanUser } from './asetPermissions';
 import { prepareAsetImageFile } from './asetFormat';
+import AsetFileMetaInfo from './AsetFileMetaInfo';
 import resolveMediaUrl from '../../utils/resolveMediaUrl';
 import './Aset.css';
 
@@ -1342,14 +1343,10 @@ export default function AsetPerbaikan() {
                                                 alt="Preview Progres"
                                                 style={{ width: '48px', height: '48px', objectFit: 'cover', borderRadius: '4px', border: '1px solid #334155' }}
                                             />
-                                            <div style={{ flex: 1, minWidth: 0 }}>
-                                                <div style={{ fontSize: '12px', fontWeight: 600 }}>
-                                                    {fotoProgressFile?.name || 'Dokumentasi Progres'}
-                                                </div>
-                                                <div style={{ fontSize: '10.5px', opacity: 0.75 }}>
-                                                    {fotoProgressFile ? `${(fotoProgressFile.size / 1024).toFixed(0)} KB` : ''}
-                                                </div>
-                                            </div>
+                                            <AsetFileMetaInfo
+                                                file={fotoProgressFile}
+                                                fallbackTitle="Dokumentasi Progres"
+                                            />
                                             <button
                                                 type="button"
                                                 onClick={handleRemoveFotoProgress}
@@ -1564,14 +1561,12 @@ export default function AsetPerbaikan() {
                                                 alt="Preview Bukti Setelah Perbaikan"
                                                 style={{ width: '48px', height: '48px', objectFit: 'cover', borderRadius: '4px', border: '1px solid #334155' }}
                                             />
-                                            <div style={{ flex: 1, minWidth: 0 }}>
-                                                <div style={{ fontSize: '12px', fontWeight: 600, color: '#34d399' }}>
-                                                    Foto Bukti Pasca Servis
-                                                </div>
-                                                <div style={{ fontSize: '10.5px', opacity: 0.75 }}>
-                                                    {finishFotoFile ? `${(finishFotoFile.size / 1024).toFixed(0)} KB` : 'Foto tersimpan'}
-                                                </div>
-                                            </div>
+                                            <AsetFileMetaInfo
+                                                file={finishFotoFile}
+                                                titleColor="#34d399"
+                                                fallbackTitle="Foto Bukti Pasca Servis"
+                                                fallbackSub="Foto tersimpan"
+                                            />
                                             <button
                                                 type="button"
                                                 onClick={handleRemoveFinishFoto}

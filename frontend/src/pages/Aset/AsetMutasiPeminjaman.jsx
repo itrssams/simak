@@ -28,6 +28,7 @@ import {
     getAccessibleUnitIds,
 } from './asetPermissions';
 import { prepareAsetImageFile } from './asetFormat';
+import AsetFileMetaInfo from './AsetFileMetaInfo';
 import './Aset.css';
 
 const MUTASI_STATUS_OPTIONS = [
@@ -1346,6 +1347,7 @@ export default function AsetMutasiPeminjaman() {
                                 <div className="aset-form-group" style={{ marginBottom: 0 }}>
                                     <label className="aset-form-label">Foto Bukti Serah Terima (Opsional)</label>
                                     <input type="file" className="aset-form-input" accept="image/*" onChange={e => handleMutFileSelect(e, setMutFotoFile)} />
+                                    <AsetFileMetaInfo file={mutFotoFile} asCard />
                                 </div>
                             </div>
                             <div className="aset-modal-footer">
@@ -1527,6 +1529,7 @@ export default function AsetMutasiPeminjaman() {
                                 <div className="aset-form-group" style={{ marginBottom: 0 }}>
                                     <label className="aset-form-label">Foto Kondisi Saat Dipinjam (Opsional)</label>
                                     <input type="file" className="aset-form-input" accept="image/*" onChange={e => handleMutFileSelect(e, setPjmPinjamFile)} />
+                                    <AsetFileMetaInfo file={pjmPinjamFile} asCard />
                                 </div>
                             </div>
                             <div className="aset-modal-footer">
@@ -1628,6 +1631,7 @@ export default function AsetMutasiPeminjaman() {
                                 <div className="aset-form-group" style={{ marginBottom: 0 }}>
                                     <label className="aset-form-label">Foto Kondisi Saat Kembali (Opsional)</label>
                                     <input type="file" className="aset-form-input" accept="image/*" onChange={e => handleMutFileSelect(e, setPjmReturnFile)} />
+                                    <AsetFileMetaInfo file={pjmReturnFile} asCard />
                                 </div>
                             </div>
                             <div className="aset-modal-footer">

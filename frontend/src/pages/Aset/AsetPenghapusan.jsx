@@ -27,6 +27,7 @@ import {
     getAccessibleUnitIds,
 } from './asetPermissions';
 import { prepareAsetImageFile } from './asetFormat';
+import AsetFileMetaInfo from './AsetFileMetaInfo';
 import './Aset.css';
 
 const ALASAN_OPTIONS = [
@@ -1063,6 +1064,7 @@ export default function AsetPenghapusan() {
                                             setEksekusiFile(file);
                                         }}
                                     />
+                                    <AsetFileMetaInfo file={eksekusiFile} asCard />
                                 </div>
                                 <label style={{ display: 'flex', gap: '8px', alignItems: 'center', marginBottom: '10px', fontSize: '12.5px', cursor: 'pointer' }}>
                                     <input

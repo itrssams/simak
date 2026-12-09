@@ -5,6 +5,7 @@ import api from '../../api/axiosConfig';
 import { useToast } from '../../context/ToastContext';
 import useBodyScrollLock from './useBodyScrollLock';
 import { prepareAsetImageFile } from './asetFormat';
+import AsetFileMetaInfo from './AsetFileMetaInfo';
 import './Aset.css';
 
 const KELAYAKAN_OPTIONS = [
@@ -316,16 +317,11 @@ export default function UpdateKelayakanModal({ aset, isOpen, onClose, onSuccess 
                                         alt="Preview Foto Kondisi"
                                         style={{ width: '48px', height: '48px', objectFit: 'cover', borderRadius: '4px', border: '1px solid #334155', flexShrink: 0 }}
                                     />
-                                    <div style={{ flex: 1, minWidth: 0 }}>
-                                        <div style={{ fontSize: '12px', fontWeight: 600, color: 'var(--gdg-text)', whiteSpace: 'nowrap', textOverflow: 'ellipsis', overflow: 'hidden' }}>
-                                            {fotoFile?.name || 'Foto Kondisi Terkini'}
-                                        </div>
-                                        {fotoFile && (
-                                            <div style={{ fontSize: '10.5px', color: 'var(--gdg-muted)' }}>
-                                                {(fotoFile.size / 1024).toFixed(0)} KB
-                                            </div>
-                                        )}
-                                    </div>
+                                    <AsetFileMetaInfo
+                                        file={fotoFile}
+                                        titleColor="var(--gdg-text)"
+                                        fallbackTitle="Foto Kondisi Terkini"
+                                    />
                                     <button
                                         type="button"
                                         onClick={handleRemoveFoto}

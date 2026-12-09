@@ -9,6 +9,7 @@ import SearchableSelect from '../../components/SearchableSelect';
 import useBodyScrollLock from './useBodyScrollLock';
 import { isAsetManagerUser, getUserUnitId, getAccessibleUnitIds } from './asetPermissions';
 import { formatRupiahDisplay, handleRupiahInputChange, prepareAsetImageFile } from './asetFormat';
+import AsetFileMetaInfo from './AsetFileMetaInfo';
 import './Aset.css';
 import resolveMediaUrl from '../../utils/resolveMediaUrl';
 
@@ -1656,12 +1657,11 @@ export default function AsetFormModal({ isOpen, onClose, onSuccess, initialData 
                                                 alt="Preview Foto Awal"
                                                 style={{ width: '50px', height: '50px', objectFit: 'cover', borderRadius: '4px', border: '1px solid #334155' }}
                                             />
-                                            <div style={{ flex: 1, minWidth: 0 }}>
-                                                <div style={{ fontSize: '11px', fontWeight: 600 }}>Foto Registrasi Awal</div>
-                                                <div style={{ fontSize: '10px', opacity: 0.75 }}>
-                                                    {fotoAwalFile ? `${(fotoAwalFile.size / 1024).toFixed(0)} KB` : 'Tersimpan di server'}
-                                                </div>
-                                            </div>
+                                            <AsetFileMetaInfo
+                                                file={fotoAwalFile}
+                                                fallbackTitle="Foto Registrasi Awal"
+                                                fallbackSub="Tersimpan di server"
+                                            />
                                             <button
                                                 type="button"
                                                 onClick={handleRemoveFotoAwal}
@@ -1710,12 +1710,12 @@ export default function AsetFormModal({ isOpen, onClose, onSuccess, initialData 
                                                 alt="Preview Foto Terkini"
                                                 style={{ width: '50px', height: '50px', objectFit: 'cover', borderRadius: '4px', border: '1px solid #334155' }}
                                             />
-                                            <div style={{ flex: 1, minWidth: 0 }}>
-                                                <div style={{ fontSize: '11px', fontWeight: 600, color: '#10b981' }}>Foto Kondisi Terkini</div>
-                                                <div style={{ fontSize: '10px', opacity: 0.75 }}>
-                                                    {fotoTerkiniFile ? `${(fotoTerkiniFile.size / 1024).toFixed(0)} KB` : 'Tersimpan di server'}
-                                                </div>
-                                            </div>
+                                            <AsetFileMetaInfo
+                                                file={fotoTerkiniFile}
+                                                titleColor="#10b981"
+                                                fallbackTitle="Foto Kondisi Terkini"
+                                                fallbackSub="Tersimpan di server"
+                                            />
                                             <button
                                                 type="button"
                                                 onClick={handleRemoveFotoTerkini}

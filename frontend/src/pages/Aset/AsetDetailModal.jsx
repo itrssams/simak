@@ -13,6 +13,7 @@ import DateField from '../../components/DateField';
 import useBodyScrollLock from './useBodyScrollLock';
 import { isAsetManagerUser, canHandleAsetPerbaikanUser } from './asetPermissions';
 import { prepareAsetImageFile } from './asetFormat';
+import AsetFileMetaInfo from './AsetFileMetaInfo';
 import resolveMediaUrl from '../../utils/resolveMediaUrl';
 import './Aset.css';
 
@@ -1000,6 +1001,7 @@ export default function AsetDetailModal({ asetId, isOpen, onClose, isFinancialVi
                                                         }}
                                                         required
                                                     />
+                                                    <AsetFileMetaInfo file={docFile} asCard />
                                                 </div>
                                                 <div className="aset-form-group" style={{ marginBottom: 0 }}>
                                                     <label className="aset-form-label">Catatan (Opsional)</label>

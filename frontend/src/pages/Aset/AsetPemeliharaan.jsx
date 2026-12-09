@@ -26,6 +26,7 @@ import {
     getAccessibleUnitIds,
 } from './asetPermissions';
 import { handleRupiahInputChange, prepareAsetImageFile } from './asetFormat';
+import AsetFileMetaInfo from './AsetFileMetaInfo';
 import resolveMediaUrl from '../../utils/resolveMediaUrl';
 import './Aset.css';
 
@@ -886,6 +887,7 @@ export default function AsetPemeliharaan() {
                                             setFinishFile(file);
                                         }}
                                     />
+                                    <AsetFileMetaInfo file={finishFile} asCard />
                                 </div>
                                 <div className="aset-form-group">
                                     <label className="aset-form-label">Catatan Pelaksanaan</label>
