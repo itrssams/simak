@@ -13,6 +13,7 @@ function Test-Port {
     param([int]$Port)
     try {
         $conns = Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue
+        if (-not $conns) { return $false }
         return (@($conns).Count -gt 0)
     } catch {
         return $false
@@ -70,9 +71,9 @@ function Stop-PortProcess {
 
     foreach ($tid in $targetPids) {
         try {
-            Stop-Process -Id $tid -Force -ErrorAction SilentlyContinue
+            Stop-Process -Id $tid -Force -ErrorAction Stop
         } catch {
-            Write-Host "Gagal menghentikan PID $tid" -ForegroundColor Red
+            Write-Host "Gagal menghentikan PID ${tid}: $($_.Exception.Message)" -ForegroundColor Yellow
         }
     }
 
@@ -82,7 +83,33 @@ function Stop-PortProcess {
     }
 
     if (Test-Port $Port) {
-        Write-Host "Port $Port masih dipakai proses lain." -ForegroundColor Red
+        $isAdmin = $false
+        try {
+            $principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
+            $isAdmin = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+        } catch {}
+
+        if (-not $isAdmin) {
+            Write-Host "Proses port $Port berjalan dengan hak Administrator. Meminta izin UAC untuk menghentikan..." -ForegroundColor Yellow
+            $killScript = "`$pids = @(Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue | Select-Object -ExpandProperty OwningProcess -Unique | Where-Object { `$_ -gt 0 }); foreach (`$p in `$pids) { Stop-Process -Id `$p -Force -ErrorAction SilentlyContinue }"
+            if ($Port -eq 8900) {
+                $killScript += "; Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { `$_.CommandLine -and `$_.CommandLine -like '*waitress*$Port*' } | ForEach-Object { Stop-Process -Id `$_.ProcessId -Force -ErrorAction SilentlyContinue }"
+            }
+            try {
+                $encodedKill = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($killScript))
+                Start-Process powershell -Verb RunAs -Wait -ArgumentList "-NoProfile","-ExecutionPolicy","Bypass","-EncodedCommand",$encodedKill
+                for ($i = 0; $i -lt 10; $i++) {
+                    if (-not (Test-Port $Port)) { break }
+                    Start-Sleep -Milliseconds 500
+                }
+            } catch {
+                Write-Host "Izin UAC dibatalkan atau gagal: $($_.Exception.Message)" -ForegroundColor Red
+            }
+        }
+    }
+
+    if (Test-Port $Port) {
+        Write-Host "Port $Port masih dipakai proses lain. Coba klik kanan RUN_APP.bat -> Run as administrator." -ForegroundColor Red
     }
 }
 
@@ -230,7 +257,11 @@ function Stop-Development {
     Stop-PortProcess 8000
     Stop-PortProcess 5173
     Write-Host ""
-    Write-Host "Development berhasil dihentikan." -ForegroundColor Green
+    if ((Test-Port 8000) -or (Test-Port 5173)) {
+        Write-Host "Development gagal dihentikan." -ForegroundColor Red
+    } else {
+        Write-Host "Development berhasil dihentikan." -ForegroundColor Green
+    }
     Pause
 }
 
@@ -238,19 +269,25 @@ function Stop-Production {
     Show-Header
     Stop-PortProcess 8900
     Write-Host ""
-    Write-Host "Production berhasil dihentikan." -ForegroundColor Green
+    if (Test-Port 8900) {
+        Write-Host "Production gagal dihentikan." -ForegroundColor Red
+    } else {
+        Write-Host "Production berhasil dihentikan." -ForegroundColor Green
+    }
     Pause
 }
 
 function Restart-Development {
     Stop-PortProcess 8000
     Stop-PortProcess 5173
+    if ((Test-Port 8000) -or (Test-Port 5173)) { Pause; return }
     Start-Sleep -Seconds 2
     Start-Development
 }
 
 function Restart-Production {
     Stop-PortProcess 8900
+    if (Test-Port 8900) { Pause; return }
     Start-Sleep -Seconds 2
     Start-Production
 }
