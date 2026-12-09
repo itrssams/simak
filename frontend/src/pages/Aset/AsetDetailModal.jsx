@@ -345,12 +345,20 @@ export default function AsetDetailModal({ asetId, isOpen, onClose, isFinancialVi
                                         <div className="aset-detail-category-header">Status &amp; Verifikasi</div>
                                         <div className="aset-detail-grid-3">
                                             <div>
-                                                <div className="aset-detail-label">Status Aset</div>
-                                                <div className="aset-detail-value" style={{ textTransform: 'capitalize' }}>{data.status_aset_label}</div>
+                                                <div className="aset-detail-label">Status Operasional</div>
+                                                <div className="aset-detail-value">{data.status_aset_label}</div>
                                             </div>
                                             <div>
                                                 <div className="aset-detail-label">Status Kepemilikan</div>
-                                                <div className="aset-detail-value" style={{ textTransform: 'capitalize' }}>{data.status_kepemilikan?.replace('_', ' ')}</div>
+                                                <div className="aset-detail-value">
+                                                    {data.status_kepemilikan_label || (
+                                                        data.status_kepemilikan === 'milik_rs'
+                                                            ? 'Milik RS'
+                                                            : data.status_kepemilikan === 'kso'
+                                                                ? 'KSO'
+                                                                : data.status_kepemilikan?.replace('_', ' ')
+                                                    )}
+                                                </div>
                                             </div>
                                             <div>
                                                 <div className="aset-detail-label">Status Data</div>
@@ -458,7 +466,9 @@ export default function AsetDetailModal({ asetId, isOpen, onClose, isFinancialVi
                                                 </div>
                                                 <div>
                                                     <div className="aset-detail-label">Kelompok Fiskal</div>
-                                                    <div className="aset-detail-value">{data.kelompok_nama || '-'} ({data.masa_manfaat_bulan} Bln)</div>
+                                                    <div className="aset-detail-value">
+                                                        {data.kelompok_nama || '-'} ({data.kelompok_disusutkan === false ? 'Tidak Disusutkan' : `${data.masa_manfaat_bulan} Bln`})
+                                                    </div>
                                                 </div>
                                                 {data.penyusutan?.is_calculable && (
                                                     <>

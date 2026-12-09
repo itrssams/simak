@@ -493,6 +493,8 @@ export default function AsetLaporan() {
     };
 
     const selectedRoom = ruanganList.find(r => String(r.id) === String(selectedRuanganId));
+    const kirUnitNames = [...new Set(kirAssets.map(a => a.unit_nama).filter(Boolean))];
+    const kirUnitLabel = kirUnitNames.length > 0 ? kirUnitNames.join(', ') : 'Lintas Unit / Umum';
     const rekapData = rekapByKategori();
 
     // Grand total untuk Rekapitulasi
@@ -687,7 +689,7 @@ export default function AsetLaporan() {
                             >
                                 {ruanganList.map(r => (
                                     <option key={r.id} value={r.id}>
-                                        {r.nama} [{r.unit_nama}] {r.lantai_gedung ? `• ${r.lantai_gedung}` : ''}
+                                        {r.nama}{r.lantai_gedung ? ` • ${r.lantai_gedung}` : ''}
                                     </option>
                                 ))}
                             </select>
@@ -723,7 +725,7 @@ export default function AsetLaporan() {
                             <div className="kir-doc-title-area">
                                 <h2 className="kir-title">KARTU INVENTARIS RUANGAN (KIR)</h2>
                                 <div className="kir-doc-number">
-                                    NOMOR REGISTRASI: <strong>KIR/{selectedRoom?.unit_nama || 'UMUM'}/{selectedRoom?.nama?.replace(/\s+/g, '-').toUpperCase() || 'R'}/{new Date().getFullYear()}</strong>
+                                    NOMOR REGISTRASI: <strong>KIR/{selectedRoom?.nama?.replace(/\s+/g, '-').toUpperCase() || 'R'}/{new Date().getFullYear()}</strong>
                                 </div>
                             </div>
 
@@ -742,7 +744,7 @@ export default function AsetLaporan() {
                                 <div className="kir-meta-col">
                                     <div className="kir-meta-row">
                                         <span className="kir-meta-label">Unit Penanggung Jawab</span>
-                                        <span className="kir-meta-val">: <strong>{selectedRoom?.unit_nama || '-'}</strong></span>
+                                        <span className="kir-meta-val">: <strong>{kirUnitLabel}</strong></span>
                                     </div>
                                     <div className="kir-meta-row">
                                         <span className="kir-meta-label">Tanggal Cetak</span>

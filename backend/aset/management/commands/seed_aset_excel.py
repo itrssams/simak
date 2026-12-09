@@ -15,7 +15,7 @@ from aset.models import (
     Aset,
     AsetRiwayat,
 )
-from aset.services import generate_kode_aset
+from aset.services import generate_kode_aset, suggest_short_jenis_kode
 
 
 KELOMPOK_PMK72 = [
@@ -79,6 +79,16 @@ KELOMPOK_PMK72 = [
         'keterangan': 'Aset tanah / lahan yang tidak disusutkan secara fiskal',
         'sort_order': 6,
     },
+    {
+        'kode': 'LVA',
+        'nama': 'Low Value Aset',
+        'masa_manfaat_tahun': Decimal('0.0'),
+        'masa_manfaat_bulan': 0,
+        'tarif_garis_lurus': Decimal('0.00'),
+        'disusutkan': False,
+        'keterangan': 'Aset bernilai rendah di bawah batas kapitalisasi (dibebankan langsung / tidak disusutkan)',
+        'sort_order': 10,
+    },
 ]
 
 KATEGORI_MAP = {
@@ -91,14 +101,15 @@ KATEGORI_MAP = {
     'Kendaraan': ('KD', 'Kendaraan', 7),
     'Bangunan': ('TB', 'Tanah & Bangunan', 8),
     'Perlengkapan': ('PL', 'Perlengkapan', 9),
+    'Low Value Aset': ('LVA', 'Low Value Aset', 10),
 }
 
 KNOWN_JENIS_CODES = {
     'AC': ('AC', 'K2'),
     'Dispenser': ('DISP', 'K1'),
     'Exhaust Fan': ('EXH', 'K1'),
-    'Humidifier/Air Purifier': ('AIRP', 'K1'),
-    'Kipas Angin': ('KIPAS', 'K1'),
+    'Humidifier/Air Purifier': ('HAP', 'K1'),
+    'Kipas Angin': ('KIPS', 'K1'),
     'Kulkas': ('KLK', 'K2'),
     'Mesin Cuci': ('MC', 'K2'),
     'Pengering': ('PENG', 'K2'),
@@ -109,9 +120,9 @@ KNOWN_JENIS_CODES = {
     'Genset': ('GEN', 'K3'),
     'IPAL': ('IPAL', 'K3'),
     'PC': ('PC', 'K1'),
-    'Mini PC': ('MINIPC', 'K1'),
+    'Mini PC': ('MIPC', 'K1'),
     'Laptop': ('LAP', 'K1'),
-    'Printer Dokumen': ('PRINT', 'K1'),
+    'Printer Dokumen': ('PRND', 'K1'),
     'CCTV': ('CCTV', 'K1'),
     'Server': ('SRV', 'K2'),
     'UPS': ('UPS', 'K1'),
@@ -216,41 +227,17 @@ INDO_MONTHS = {
 
 
 def make_jenis_kode(nama, used_codes):
-    if nama in KNOWN_JENIS_CODES:
-        code, _ = KNOWN_JENIS_CODES[nama]
-        if code not in used_codes:
-            used_codes.add(code)
-            return code
-
-    # Bersihkan kurung agar kata inti jadi kode
-    base_name = re.sub(r'\([^)]*\)', '', nama).strip() or nama
-    words = re.findall(r'[A-Za-z0-9]+', base_name.upper())
-    if not words:
-        candidate = 'ITEM'
-    elif len(words) == 1:
-        candidate = words[0][:8]
-    elif len(words) == 2:
-        candidate = f'{words[0][:4]}{words[1][:4]}'[:10]
-    else:
-        candidate = ''.join(w[:3] for w in words[:3])[:10]
-
-    if candidate not in used_codes:
-        used_codes.add(candidate)
-        return candidate
-
-    idx = 2
-    while True:
-        alt = f'{candidate[:15]}{idx}'
-        if alt not in used_codes:
-            used_codes.add(alt)
-            return alt
-        idx += 1
+    code = suggest_short_jenis_kode(nama, used_codes=used_codes, known_map=KNOWN_JENIS_CODES)
+    used_codes.add(code)
+    return code
 
 
 def infer_kelompok_kode(nama, kat_name, kelompok_map):
     if nama in KNOWN_JENIS_CODES:
         return kelompok_map[KNOWN_JENIS_CODES[nama][1]]
     low = nama.lower()
+    if kat_name in ('Low Value Aset', 'LVA'):
+        return kelompok_map['LVA']
     if kat_name == 'Bangunan':
         if 'lahan' in low or 'tanah' in low:
             return kelompok_map['NON']
@@ -484,11 +471,14 @@ class Command(BaseCommand):
             unit_name, ruangan_nama = LOKASI_TO_UNIT_RUANGAN.get(lok_raw, ('Umum', lok_raw or 'Area Umum RS'))
             unit_obj = unit_by_name.get(unit_name.lower()) or default_unit
 
-            ruangan_obj, r_created = AsetRuangan.objects.get_or_create(
-                unit=unit_obj,
-                nama=ruangan_nama,
-                defaults={'is_active': True},
-            )
+            ruangan_obj = AsetRuangan.objects.filter(nama__iexact=ruangan_nama).first()
+            r_created = False
+            if not ruangan_obj:
+                ruangan_obj = AsetRuangan.objects.create(
+                    nama=ruangan_nama,
+                    is_active=True,
+                )
+                r_created = True
             if r_created:
                 ruangan_created += 1
 
@@ -498,12 +488,8 @@ class Command(BaseCommand):
             else:
                 status_aset = 'aktif'
 
-            status_kepemilikan = 'milik_sendiri'
-            if 'sewa' in own_raw:
-                status_kepemilikan = 'sewa'
-            elif 'pinjam' in own_raw:
-                status_kepemilikan = 'pinjam_pakai'
-            elif 'hibah' in own_raw:
+            status_kepemilikan = 'milik_rs'
+            if 'hibah' in own_raw:
                 status_kepemilikan = 'hibah'
             elif 'kso' in own_raw:
                 status_kepemilikan = 'kso'

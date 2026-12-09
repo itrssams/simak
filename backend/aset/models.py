@@ -1,4 +1,6 @@
+import re
 from decimal import Decimal
+from django.core.exceptions import ValidationError
 from django.db import models, transaction
 from django.conf import settings
 from django.utils import timezone
@@ -145,8 +147,21 @@ class AsetJenis(models.Model):
         verbose_name = 'Jenis Aset'
         verbose_name_plural = 'Jenis Aset'
 
+    def clean(self):
+        super().clean()
+        cleaned = (self.kode or '').strip().upper()
+        self.kode = cleaned
+        if not cleaned:
+            raise ValidationError({'kode': 'Kode singkatan / prefix aset wajib diisi.'})
+        if len(cleaned) > 4:
+            raise ValidationError({'kode': 'Kode singkatan / prefix aset maksimal 4 huruf/karakter.'})
+        if not re.fullmatch(r'[A-Z0-9]{1,4}', cleaned):
+            raise ValidationError({
+                'kode': 'Kode singkatan hanya boleh berisi huruf atau angka tanpa spasi/simbol (maksimal 4 karakter).'
+            })
+
     def save(self, *args, **kwargs):
-        self.kode = (self.kode or '').strip()
+        self.kode = (self.kode or '').strip().upper()
         update_fields = kwargs.get('update_fields')
         should_check_sync = (
             self.pk is not None
@@ -183,23 +198,21 @@ class AsetJenis(models.Model):
 
 class AsetRuangan(models.Model):
     """
-    Master Ruangan / Lokasi fisik yang berada di bawah Unit tertentu.
+    Master Ruangan / Lokasi fisik rumah sakit (lintas unit / tidak terikat unit).
     """
-    nama = models.CharField(max_length=120)
-    unit = models.ForeignKey('users.Unit', on_delete=models.CASCADE, related_name='aset_ruangan_list')
+    nama = models.CharField(max_length=120, unique=True)
     lantai_gedung = models.CharField(max_length=80, blank=True, verbose_name='Lantai / Gedung')
     is_active = models.BooleanField(default=True)
     keterangan = models.TextField(blank=True)
 
     class Meta:
         db_table = 'aset_ruangan'
-        ordering = ['unit__nama', 'nama']
-        unique_together = ('unit', 'nama')
+        ordering = ['nama']
         verbose_name = 'Ruangan / Lokasi Aset'
         verbose_name_plural = 'Daftar Ruangan'
 
     def __str__(self):
-        return f'{self.nama} [{self.unit.nama}]'
+        return f'{self.nama} ({self.lantai_gedung})' if self.lantai_gedung else self.nama
 
 
 class Aset(models.Model):
@@ -224,6 +237,9 @@ class Aset(models.Model):
         ('hilang', 'Hilang'),
     ]
 
+    MANUAL_STATUS_ASET_VALUES = ('aktif', 'dalam_perbaikan', 'tidak_digunakan')
+    AFKIR_MANAGED_STATUS_VALUES = ('afkir', 'dijual', 'hilang')
+
     STATUS_DATA_CHOICES = [
         ('lengkap', 'Lengkap'),
         ('belum_lengkap', 'Data Belum Lengkap'),
@@ -236,11 +252,9 @@ class Aset(models.Model):
     ]
 
     STATUS_KEPEMILIKAN_CHOICES = [
-        ('milik_sendiri', 'Milik Sendiri'),
-        ('sewa', 'Sewa'),
-        ('pinjam_pakai', 'Pinjam Pakai'),
+        ('milik_rs', 'Milik RS'),
         ('hibah', 'Hibah'),
-        ('kso', 'KSO / Kerjasama Operasional'),
+        ('kso', 'KSO'),
     ]
 
     kode_aset = models.CharField(max_length=50, unique=True, db_index=True)
@@ -266,7 +280,7 @@ class Aset(models.Model):
         db_index=True,
         verbose_name='Status Verifikasi',
     )
-    status_kepemilikan = models.CharField(max_length=30, choices=STATUS_KEPEMILIKAN_CHOICES, default='milik_sendiri')
+    status_kepemilikan = models.CharField(max_length=30, choices=STATUS_KEPEMILIKAN_CHOICES, default='milik_rs')
 
     verified_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,

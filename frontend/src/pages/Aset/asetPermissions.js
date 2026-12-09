@@ -23,6 +23,10 @@ export function isAsetManagerUser(user) {
     return user.role === 'kepala_seksi' && unitName.includes('umum');
 }
 
+export function canVerifyAsetUser(user) {
+    return Boolean(user?.is_superuser || user?.is_aset_verifikator);
+}
+
 export function isFinancialViewerUser(user) {
     return Boolean(isAsetManagerUser(user) || user?.is_akuntansi || user?.is_staff);
 }
@@ -36,7 +40,7 @@ export function canHandleAsetPerbaikanUser(user) {
 
 export function getAccessibleUnitIds(user) {
     if (!user) return [];
-    if (isFinancialViewerUser(user) || user.aset_accessible_unit_ids === null) {
+    if (isFinancialViewerUser(user) || canVerifyAsetUser(user) || user.aset_accessible_unit_ids === null) {
         return null;
     }
     if (Array.isArray(user.aset_accessible_unit_ids)) {

@@ -79,7 +79,6 @@ class AsetAndPerbaikanTests(APITestCase):
         )
         self.ruangan = AsetRuangan.objects.create(
             nama='Ruang Poli Test',
-            unit=self.unit,
             lantai_gedung='Lantai 2',
         )
 
@@ -94,7 +93,7 @@ class AsetAndPerbaikanTests(APITestCase):
             'lokasi_teks': 'Ruang Poli 1',
             'status_kelayakan': 'A',
             'status_aset': 'aktif',
-            'status_kepemilikan': 'milik_sendiri',
+            'status_kepemilikan': 'milik_rs',
             'bulan_perolehan': '2026-01-15',
             'harga_perolehan': '25000000',
             'rekomendasi_tindakan': 'Kalibrasi berkala setiap tahun',
@@ -181,7 +180,7 @@ class AsetAndPerbaikanTests(APITestCase):
         self.assertEqual(res_dup_kd.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertIn('kode_aset', res_dup_kd.data)
 
-        # Duplikat kombinasi deskripsi + merk + unit + ruangan tanpa nomor seri
+        # Nama + merk + unit + ruangan sama (tanpa nomor seri) DIPERBOLEHKAN untuk penginputan unit fisik identik
         res2 = self.client.post(
             '/api/aset/aset/',
             self._valid_asset_payload(deskripsi='Monitor Pasien', merk='Philips'),
@@ -189,13 +188,13 @@ class AsetAndPerbaikanTests(APITestCase):
         )
         self.assertEqual(res2.status_code, status.HTTP_201_CREATED)
 
-        res_dup_combo = self.client.post(
+        res_same_combo = self.client.post(
             '/api/aset/aset/',
             self._valid_asset_payload(deskripsi='Monitor Pasien', merk='Philips'),
             format='multipart',
         )
-        self.assertEqual(res_dup_combo.status_code, status.HTTP_400_BAD_REQUEST)
-        self.assertIn('deskripsi', res_dup_combo.data)
+        self.assertEqual(res_same_combo.status_code, status.HTTP_201_CREATED)
+        self.assertNotEqual(res2.data['kode_aset'], res_same_combo.data['kode_aset'])
 
     def test_perbaikan_lifecycle_locked_date_and_accurate_logs(self):
         aset = Aset.objects.create(
@@ -209,7 +208,7 @@ class AsetAndPerbaikanTests(APITestCase):
             lokasi_teks='Poli 2',
             status_kelayakan='A',
             status_aset='aktif',
-            status_kepemilikan='milik_sendiri',
+            status_kepemilikan='milik_rs',
             bulan_perolehan=date(2025, 1, 1),
             harga_perolehan=Decimal('50000000'),
             kelompok=self.kelompok,
@@ -350,7 +349,7 @@ class AsetAndPerbaikanTests(APITestCase):
                 lokasi_teks='Poli',
                 status_kelayakan=grade,
                 status_aset='aktif',
-                status_kepemilikan='milik_sendiri',
+                status_kepemilikan='milik_rs',
                 harga_perolehan=Decimal('1000000.00'),
                 status_data='lengkap',
             )
@@ -390,7 +389,7 @@ class AsetAndPerbaikanTests(APITestCase):
             lokasi_teks='Poli Legacy',
             status_kelayakan='B',
             status_aset='aktif',
-            status_kepemilikan='milik_sendiri',
+            status_kepemilikan='milik_rs',
             bulan_perolehan=date(2022, 5, 1),
             harga_perolehan=Decimal('10000000.00'),
             status_data='lengkap',
@@ -508,6 +507,14 @@ class AsetAndPerbaikanTests(APITestCase):
             password='password123',
             unit=unit_lain,
             is_aset_admin=True,
+            is_aset_verifikator=True,
+        )
+        manajer_non_verif = User.objects.create_user(
+            username='manajer_non_verif',
+            password='password123',
+            unit=unit_lain,
+            role='manajer',
+            is_aset_verifikator=False,
         )
 
         # 1. Pengaturan default terbuka -> user unit bisa mendaftarkan aset
@@ -565,6 +572,21 @@ class AsetAndPerbaikanTests(APITestCase):
         self.assertEqual(res_unit_edit.status_code, status.HTTP_200_OK)
         aset_unit.refresh_from_db()
         self.assertEqual(aset_unit.deskripsi, 'Infusion Pump Terumo Unit')
+
+        # Manajer lain tanpa toggle is_aset_verifikator ditolak saat verifikasi / tolak_verifikasi
+        self.client.force_authenticate(user=manajer_non_verif)
+        res_mgr_verif_forbidden = self.client.post(
+            f'/api/aset/aset/{aset_unit.id}/verifikasi/',
+            {'catatan_verifikasi': 'Coba verifikasi tanpa toggle'},
+            format='json',
+        )
+        self.assertEqual(res_mgr_verif_forbidden.status_code, status.HTTP_403_FORBIDDEN)
+        res_mgr_tolak_forbidden = self.client.post(
+            f'/api/aset/aset/{aset_unit.id}/tolak_verifikasi/',
+            {'catatan_verifikasi': 'Coba tolak tanpa toggle'},
+            format='json',
+        )
+        self.assertEqual(res_mgr_tolak_forbidden.status_code, status.HTTP_403_FORBIDDEN)
 
         # 2. Verifikator menolak tanpa alasan -> 400; dengan alasan -> status ditolak
         self.client.force_authenticate(user=verifikator_febry)
@@ -676,7 +698,7 @@ class AsetAndPerbaikanTests(APITestCase):
             lokasi_teks='Poli',
             status_kelayakan='B',
             status_aset='dalam_perbaikan',
-            status_kepemilikan='milik_sendiri',
+            status_kepemilikan='milik_rs',
             status_data='belum_lengkap',
             status_verifikasi='terverifikasi',
         )
@@ -733,7 +755,7 @@ class AsetAndPerbaikanTests(APITestCase):
         self.client.force_authenticate(user=staff_it)
         res_room_forbidden = self.client.post(
             '/api/aset/ruangan/',
-            {'nama': 'Ruang IT Ilegal', 'unit': unit_it.id},
+            {'nama': 'Ruang IT Ilegal'},
             format='json',
         )
         self.assertEqual(res_room_forbidden.status_code, status.HTTP_403_FORBIDDEN)
@@ -796,7 +818,6 @@ class AsetAndPerbaikanTests(APITestCase):
         self.assertEqual(aset_unlisted.status_verifikasi, 'terverifikasi')
         self.assertIsNotNone(aset_unlisted.ruangan)
         self.assertEqual(aset_unlisted.ruangan.nama, 'Ruang Office IT')
-        self.assertEqual(aset_unlisted.ruangan.unit_id, unit_it.id)
         self.assertEqual(aset_unlisted.lokasi_teks, 'Office IT Lt. 2')
 
         # Pengajuan kedua di unit IT tanpa ruangan dapat dipetakan ke Ruangan Master yang baru dibuat
@@ -817,23 +838,14 @@ class AsetAndPerbaikanTests(APITestCase):
         aset_2_id = res_create_2.data['id']
 
         self.client.force_authenticate(user=self.admin)
-        # Ruangan unit lain harus ditolak
-        res_wrong_unit = self.client.post(
+        # Ruangan bersifat lintas-unit: pemetaan aset unit IT ke ruangan master mana pun diperbolehkan
+        res_verify_map = self.client.post(
             f'/api/aset/aset/{aset_2_id}/verifikasi/',
             {'ruangan': self.ruangan.id},
             format='json',
         )
-        self.assertEqual(res_wrong_unit.status_code, status.HTTP_400_BAD_REQUEST)
-        self.assertIn('ruangan', res_wrong_unit.data)
-
-        # Pemetaan ke Ruangan Master milik unit IT berhasil
-        res_verify_map = self.client.post(
-            f'/api/aset/aset/{aset_2_id}/verifikasi/',
-            {'ruangan': aset_unlisted.ruangan_id},
-            format='json',
-        )
         self.assertEqual(res_verify_map.status_code, status.HTTP_200_OK)
-        self.assertEqual(Aset.objects.get(pk=aset_2_id).ruangan_id, aset_unlisted.ruangan_id)
+        self.assertEqual(Aset.objects.get(pk=aset_2_id).ruangan_id, self.ruangan.id)
 
     def test_kasi_descendant_unit_visibility_and_submission(self):
         from users.serializers import UserSerializer
@@ -846,8 +858,8 @@ class AsetAndPerbaikanTests(APITestCase):
         unit_poli = Unit.objects.create(nama='Poli Test', kategori='unit', parent=seksi)
         unit_lab = Unit.objects.create(nama='Lab Lain Test', kategori='unit')
 
-        ruang_igd = AsetRuangan.objects.create(nama='Ruang IGD Test', unit=unit_igd)
-        ruang_lab = AsetRuangan.objects.create(nama='Ruang Lab Test', unit=unit_lab)
+        ruang_igd = AsetRuangan.objects.create(nama='Ruang IGD Test')
+        ruang_lab = AsetRuangan.objects.create(nama='Ruang Lab Test')
 
         kasi = User.objects.create_user(
             username='kasi_rajal_tst',
@@ -909,7 +921,7 @@ class AsetAndPerbaikanTests(APITestCase):
         User = get_user_model()
         unit_ipsrs = Unit.objects.create(nama='IPSRS Test', kategori='unit')
         unit_other = Unit.objects.create(nama='Farmasi Lain Test', kategori='unit')
-        ruang_other = AsetRuangan.objects.create(nama='Ruang Farmasi Test', unit=unit_other)
+        ruang_other = AsetRuangan.objects.create(nama='Ruang Farmasi Test')
 
         tech_user = User.objects.create_user(
             username='tech_ipsrs_tst',
@@ -991,6 +1003,7 @@ class AsetAndPerbaikanTests(APITestCase):
             password='password123',
             unit=self.unit,
             is_aset_admin=True,
+            is_aset_verifikator=True,
         )
 
         # 1. Unit non-admin tidak bisa menyisipkan tanggal & nominal perolehan saat POST
@@ -1090,7 +1103,7 @@ class AsetAndPerbaikanTests(APITestCase):
             lokasi_teks='Poli',
             status_kelayakan='A',
             status_aset='aktif',
-            status_kepemilikan='milik_sendiri',
+            status_kepemilikan='milik_rs',
             bulan_perolehan=date(2023, 5, 1),
             harga_perolehan=Decimal('10000000.00'),
             status_data='lengkap',
@@ -1207,7 +1220,7 @@ class AsetAndPerbaikanTests(APITestCase):
                 lokasi_teks='Poli',
                 status_kelayakan='A',
                 status_aset='aktif',
-                status_kepemilikan='milik_sendiri',
+                status_kepemilikan='milik_rs',
                 bulan_perolehan=tgl,
                 harga_perolehan=Decimal('5000000.00') if tgl else Decimal('0.00'),
                 status_data='lengkap' if tgl else 'belum_lengkap',
@@ -1217,17 +1230,26 @@ class AsetAndPerbaikanTests(APITestCase):
         a_2026 = make_aset('TST_PE2-TST_AC-2026-0002', deskripsi='AC 2026')
         a_legacy = make_aset('TST_PE2.TST_AC.0007', deskripsi='AC Legacy')
         a_manual = make_aset('MANUAL-AC-99', deskripsi='AC Manual')
-        # Buat bentrok agar uji anti-collision berjalan saat rename TST_AC -> TST_ACS
-        make_aset('TST_PE2-TST_ACS-2024-0001', jenis_obj=jenis_other, deskripsi='Bentrok', tgl=date(2024, 1, 1))
+        # Buat bentrok agar uji anti-collision berjalan saat rename TST_AC -> TACS
+        make_aset('TST_PE2-TACS-2024-0001', jenis_obj=jenis_other, deskripsi='Bentrok', tgl=date(2024, 1, 1))
 
         self.client.force_authenticate(user=self.staff)
-        res_forbidden = self.client.patch(f'/api/aset/jenis/{jenis_ac.id}/', {'kode': 'TST_ACS'}, format='json')
+        res_forbidden = self.client.patch(f'/api/aset/jenis/{jenis_ac.id}/', {'kode': 'TACS'}, format='json')
         self.assertEqual(res_forbidden.status_code, status.HTTP_403_FORBIDDEN)
 
         self.client.force_authenticate(user=self.admin)
+        # Tolak kode > 4 huruf saat update
+        res_too_long = self.client.patch(
+            f'/api/aset/jenis/{jenis_ac.id}/',
+            {'kode': 'TERMO'},
+            format='json',
+        )
+        self.assertEqual(res_too_long.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('kode', res_too_long.data)
+
         res_rename = self.client.patch(
             f'/api/aset/jenis/{jenis_ac.id}/',
-            {'kode': 'TST_ACS'},
+            {'kode': 'TACS'},
             format='json',
         )
         self.assertEqual(res_rename.status_code, status.HTTP_200_OK)
@@ -1235,9 +1257,9 @@ class AsetAndPerbaikanTests(APITestCase):
 
         for obj in (a_2024, a_2026, a_legacy, a_manual):
             obj.refresh_from_db()
-        self.assertEqual(a_2024.kode_aset, 'TST_PE2-TST_ACS-2024-0002')
-        self.assertEqual(a_2026.kode_aset, 'TST_PE2-TST_ACS-2026-0002')
-        self.assertEqual(a_legacy.kode_aset, 'TST_PE2-TST_ACS-0007')
+        self.assertEqual(a_2024.kode_aset, 'TST_PE2-TACS-2024-0002')
+        self.assertEqual(a_2026.kode_aset, 'TST_PE2-TACS-2026-0002')
+        self.assertEqual(a_legacy.kode_aset, 'TST_PE2-TACS-0007')
         self.assertEqual(a_manual.kode_aset, 'MANUAL-AC-99')
 
         # Ubah kategori pada Master Jenis juga ikut memindahkan prefix kategori aset terkait
@@ -1248,7 +1270,7 @@ class AsetAndPerbaikanTests(APITestCase):
         )
         self.assertEqual(res_rekat.status_code, status.HTTP_200_OK)
         a_2026.refresh_from_db()
-        self.assertEqual(a_2026.kode_aset, 'TST_AM2-TST_ACS-2026-0002')
+        self.assertEqual(a_2026.kode_aset, 'TST_AM2-TACS-2026-0002')
 
     def test_garansi_dipinjamkan_kondisi_pedoman_and_tahun_laporan(self):
         self.client.force_authenticate(user=self.admin)
@@ -1267,7 +1289,7 @@ class AsetAndPerbaikanTests(APITestCase):
         self.assertEqual(res_bad.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertIn('garansi_berakhir', res_bad.data)
 
-        # 2. Sukses buat aset status dipinjamkan + garansi aktif + padanan kondisi Pedoman
+        # 2. Sukses buat aset status aktif + garansi aktif + padanan kondisi Pedoman, lalu dipinjamkan lewat menu Peminjaman
         today = timezone.now().date()
         res_ok = self.client.post(
             '/api/aset/aset/',
@@ -1275,7 +1297,7 @@ class AsetAndPerbaikanTests(APITestCase):
                 deskripsi='USG Mobile Pinjam',
                 bulan_perolehan='2024-01-10',
                 harga_perolehan='48000000',
-                status_aset='dipinjamkan',
+                status_aset='aktif',
                 status_kelayakan='C',
                 garansi_mulai='2024-01-10',
                 garansi_berakhir=(today + timedelta(days=120)).isoformat(),
@@ -1285,6 +1307,22 @@ class AsetAndPerbaikanTests(APITestCase):
         )
         self.assertEqual(res_ok.status_code, status.HTTP_201_CREATED)
         aset_id = res_ok.data['id']
+        res_pjm = self.client.post(
+            '/api/aset/peminjaman/',
+            {
+                'aset': aset_id,
+                'peminjam_tipe': 'internal',
+                'unit_peminjam': self.unit.id,
+                'nama_peminjam': 'Dr. Andi',
+                'tanggal_pinjam': today.isoformat(),
+                'tanggal_rencana_kembali': (today + timedelta(days=5)).isoformat(),
+                'keperluan': 'Backup tindakan',
+            },
+            format='json',
+        )
+        self.assertEqual(res_pjm.status_code, status.HTTP_201_CREATED)
+        res_acc = self.client.post(f'/api/aset/peminjaman/{res_pjm.data["id"]}/setujui/', {}, format='json')
+        self.assertEqual(res_acc.status_code, status.HTTP_200_OK)
 
         res_detail = self.client.get(f'/api/aset/aset/{aset_id}/')
         self.assertEqual(res_detail.status_code, status.HTTP_200_OK)
@@ -1315,7 +1353,7 @@ class AsetAndPerbaikanTests(APITestCase):
             lokasi_teks='Poli',
             status_kelayakan='A',
             status_aset='aktif',
-            status_kepemilikan='milik_sendiri',
+            status_kepemilikan='milik_rs',
             status_verifikasi='terverifikasi',
         )
 
@@ -1380,7 +1418,7 @@ class AsetAndPerbaikanTests(APITestCase):
             lokasi_teks='ICU',
             status_kelayakan='A',
             status_aset='aktif',
-            status_kepemilikan='milik_sendiri',
+            status_kepemilikan='milik_rs',
             status_verifikasi='terverifikasi',
         )
 
@@ -1445,7 +1483,7 @@ class AsetAndPerbaikanTests(APITestCase):
 
     def test_mutasi_aset_workflow_approval_transfer_and_guard(self):
         unit_tujuan = Unit.objects.create(nama='IGD Mutasi Test', is_active=True)
-        ruangan_tujuan = AsetRuangan.objects.create(nama='IGD Resusitasi', unit=unit_tujuan)
+        ruangan_tujuan = AsetRuangan.objects.create(nama='IGD Resusitasi')
 
         aset = Aset.objects.create(
             jenis=self.jenis,
@@ -1458,7 +1496,7 @@ class AsetAndPerbaikanTests(APITestCase):
             lokasi_teks='Poli Kandungan',
             status_kelayakan='A',
             status_aset='aktif',
-            status_kepemilikan='milik_sendiri',
+            status_kepemilikan='milik_rs',
             status_verifikasi='terverifikasi',
         )
 
@@ -1581,7 +1619,7 @@ class AsetAndPerbaikanTests(APITestCase):
             lokasi_teks='Poli',
             status_kelayakan='A',
             status_aset='aktif',
-            status_kepemilikan='milik_sendiri',
+            status_kepemilikan='milik_rs',
             status_verifikasi='terverifikasi',
         )
 
@@ -1870,6 +1908,500 @@ class AsetAndPerbaikanTests(APITestCase):
         res_super_del = self.client.delete(f'/api/aset/aset/{aset_id}/')
         self.assertEqual(res_super_del.status_code, status.HTTP_204_NO_CONTENT)
         self.assertFalse(Aset.objects.filter(pk=aset_id).exists())
+
+    def test_multiselect_status_filters_across_aset_endpoints(self):
+        from .models import AsetMutasi, AsetPeminjaman, AsetPenghapusan
+
+        unit_tujuan = Unit.objects.create(nama='Unit Tujuan Multi')
+
+        self.client.force_authenticate(user=self.admin)
+        a_lengkap = Aset.objects.create(
+            kode_aset='TST_AM-TST_USG-2025-9001',
+            jenis=self.jenis,
+            deskripsi='Alat Lengkap',
+            merk='Mindray',
+            spesifikasi='Std',
+            unit=self.unit,
+            ruangan=self.ruangan,
+            lokasi_teks='Poli',
+            status_kelayakan='A',
+            status_aset='aktif',
+            status_kepemilikan='milik_rs',
+            status_data='lengkap',
+            status_verifikasi='terverifikasi',
+            bulan_perolehan=date(2025, 1, 1),
+            harga_perolehan=Decimal('1000000.00'),
+            created_by=self.admin,
+        )
+        a_belum = Aset.objects.create(
+            kode_aset='TST_AM-TST_USG-2025-9002',
+            jenis=self.jenis,
+            deskripsi='Alat Belum Lengkap',
+            merk='Mindray',
+            spesifikasi='Std',
+            unit=self.unit,
+            ruangan=self.ruangan,
+            lokasi_teks='Poli',
+            status_kelayakan='B',
+            status_aset='aktif',
+            status_kepemilikan='milik_rs',
+            status_data='belum_lengkap',
+            status_verifikasi='terverifikasi',
+            created_by=self.admin,
+        )
+
+        res_data_multi = self.client.get('/api/aset/aset/?status_verifikasi=terverifikasi&status_data=lengkap,belum_lengkap')
+        self.assertEqual(res_data_multi.status_code, status.HTTP_200_OK)
+        self.assertEqual({x['id'] for x in self._extract_list(res_data_multi.data)}, {a_lengkap.id, a_belum.id})
+
+        res_data_one = self.client.get('/api/aset/aset/?status_verifikasi=terverifikasi&status_data=belum_lengkap')
+        self.assertEqual(res_data_one.status_code, status.HTTP_200_OK)
+        self.assertEqual({x['id'] for x in self._extract_list(res_data_one.data)}, {a_belum.id})
+
+        AsetMutasi.objects.create(
+            nomor_mutasi='MUT-TST-0001',
+            aset=a_lengkap, unit_asal=self.unit, unit_tujuan=unit_tujuan,
+            tanggal_pengajuan=date.today(), status='menunggu_verifikasi', diajukan_oleh=self.admin,
+        )
+        AsetMutasi.objects.create(
+            nomor_mutasi='MUT-TST-0002',
+            aset=a_belum, unit_asal=self.unit, unit_tujuan=unit_tujuan,
+            tanggal_pengajuan=date.today(), status='ditolak', diajukan_oleh=self.admin,
+        )
+        AsetMutasi.objects.create(
+            nomor_mutasi='MUT-TST-0003',
+            aset=a_lengkap, unit_asal=self.unit, unit_tujuan=unit_tujuan,
+            tanggal_pengajuan=date.today(), status='dibatalkan', diajukan_oleh=self.admin,
+        )
+        res_mut = self.client.get('/api/aset/mutasi/?status=menunggu_verifikasi,ditolak')
+        self.assertEqual(res_mut.status_code, status.HTTP_200_OK)
+        self.assertEqual({x['status'] for x in self._extract_list(res_mut.data)}, {'menunggu_verifikasi', 'ditolak'})
+
+        AsetPeminjaman.objects.create(
+            nomor_peminjaman='PJM-TST-0001',
+            aset=a_lengkap, unit_pemilik=self.unit, peminjam_tipe='internal', unit_peminjam=unit_tujuan,
+            nama_peminjam='Budi', keperluan='Pinjam test 1',
+            tanggal_pinjam=date.today(), tanggal_rencana_kembali=date.today() + timedelta(days=3),
+            status='menunggu_persetujuan', diajukan_oleh=self.admin,
+        )
+        AsetPeminjaman.objects.create(
+            nomor_peminjaman='PJM-TST-0002',
+            aset=a_belum, unit_pemilik=self.unit, peminjam_tipe='internal', unit_peminjam=unit_tujuan,
+            nama_peminjam='Sari', keperluan='Pinjam test 2',
+            tanggal_pinjam=date.today(), tanggal_rencana_kembali=date.today() + timedelta(days=3),
+            status='dipinjam', diajukan_oleh=self.admin,
+        )
+        AsetPeminjaman.objects.create(
+            nomor_peminjaman='PJM-TST-0003',
+            aset=a_lengkap, unit_pemilik=self.unit, peminjam_tipe='internal', unit_peminjam=unit_tujuan,
+            nama_peminjam='Rudi', keperluan='Pinjam test 3',
+            tanggal_pinjam=date.today(), tanggal_rencana_kembali=date.today() + timedelta(days=3),
+            status='ditolak', diajukan_oleh=self.admin,
+        )
+        res_pjm = self.client.get('/api/aset/peminjaman/?status=menunggu_persetujuan,dipinjam')
+        self.assertEqual(res_pjm.status_code, status.HTTP_200_OK)
+        self.assertEqual({x['status'] for x in self._extract_list(res_pjm.data)}, {'menunggu_persetujuan', 'dipinjam'})
+
+        AsetPenghapusan.objects.create(
+            nomor_penghapusan='HPS-TST-0001',
+            aset=a_lengkap, tanggal_usulan=date.today(), alasan='rusak_berat', uraian_alasan='Test 1',
+            metode_penghapusan='pemusnahan', status='menunggu_penilaian', diajukan_oleh=self.admin,
+        )
+        AsetPenghapusan.objects.create(
+            nomor_penghapusan='HPS-TST-0002',
+            aset=a_belum, tanggal_usulan=date.today(), alasan='hilang_musnah', uraian_alasan='Test 2',
+            metode_penghapusan='hapus_hilang', status='disetujui_direktur', diajukan_oleh=self.admin,
+        )
+        AsetPenghapusan.objects.create(
+            nomor_penghapusan='HPS-TST-0003',
+            aset=a_lengkap, tanggal_usulan=date.today(), alasan='rusak_berat', uraian_alasan='Test 3',
+            metode_penghapusan='pemusnahan', status='ditolak', diajukan_oleh=self.admin,
+        )
+        res_hps = self.client.get('/api/aset/penghapusan/?status=menunggu_penilaian,disetujui_direktur')
+        self.assertEqual(res_hps.status_code, status.HTTP_200_OK)
+        self.assertEqual({x['status'] for x in self._extract_list(res_hps.data)}, {'menunggu_penilaian', 'disetujui_direktur'})
+
+    def test_low_value_aset_category_kelompok_and_zero_depreciation(self):
+        import importlib
+        from django.apps import apps
+
+        self.client.force_authenticate(user=self.admin)
+
+        # Pastikan data seed LVA tersedia (mendukung runner dengan migrasi maupun syncdb)
+        # sekaligus memverifikasi fungsi migrasi 0014 bersifat idempoten.
+        seed_mod = importlib.import_module('aset.migrations.0014_seed_low_value_aset')
+        seed_mod.seed_low_value_aset(apps, None)
+        seed_mod.seed_low_value_aset(apps, None)
+
+        self.assertEqual(AsetKategori.objects.filter(kode='LVA').count(), 1)
+        self.assertEqual(AsetKelompok.objects.filter(kode='LVA').count(), 1)
+        lva_kat = AsetKategori.objects.get(kode='LVA')
+        lva_kel = AsetKelompok.objects.get(kode='LVA')
+        self.assertFalse(lva_kel.disusutkan)
+        self.assertEqual(lva_kel.masa_manfaat_bulan, 0)
+        self.assertEqual(lva_kel.tarif_garis_lurus, Decimal('0.00'))
+
+        # Membuat Master Jenis dengan kategori LVA otomatis mengikat kelompok_default = LVA
+        res_jenis = self.client.post(
+            '/api/aset/jenis/',
+            {
+                'kategori': lva_kat.id,
+                'kode': 'PLST',
+                'nama': 'Kursi Plastik Test',
+            },
+            format='json',
+        )
+        self.assertEqual(res_jenis.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(res_jenis.data['kelompok_default'], lva_kel.id)
+        self.assertFalse(res_jenis.data['kelompok_disusutkan'])
+        self.assertEqual(res_jenis.data['masa_manfaat_bulan'], 0)
+
+        # Mendaftarkan aset LVA bernilai Rp 350.000 tidak menghasilkan penyusutan
+        res_aset = self.client.post(
+            '/api/aset/aset/',
+            self._valid_asset_payload(
+                jenis=res_jenis.data['id'],
+                deskripsi='Kursi Plastik Ruang Tunggu',
+                bulan_perolehan='2025-01-10',
+                harga_perolehan='350000',
+            ),
+            format='multipart',
+        )
+        self.assertEqual(res_aset.status_code, status.HTTP_201_CREATED)
+        self.assertTrue(res_aset.data['kode_aset'].startswith('LVA-PLST-2025-'))
+        self.assertEqual(res_aset.data['kelompok'], lva_kel.id)
+        self.assertEqual(res_aset.data['masa_manfaat_bulan'], 0)
+
+        res_detail = self.client.get(f'/api/aset/aset/{res_aset.data["id"]}/')
+        self.assertEqual(res_detail.status_code, status.HTTP_200_OK)
+        self.assertFalse(res_detail.data['kelompok_disusutkan'])
+        peny = res_detail.data['penyusutan']
+        self.assertFalse(peny['is_calculable'])
+        self.assertEqual(peny['beban_bulanan'], 0.0)
+        self.assertEqual(peny['akumulasi_penyusutan'], 0.0)
+        self.assertEqual(peny['nilai_buku'], 350000.0)
+
+        res_jadwal = self.client.get(f'/api/aset/aset/{res_aset.data["id"]}/jadwal_penyusutan/')
+        self.assertEqual(res_jadwal.status_code, status.HTTP_200_OK)
+        self.assertFalse(res_jadwal.data['is_calculable'])
+        self.assertIn('tidak disusutkan', res_jadwal.data['alasan'].lower())
+        self.assertEqual(res_jadwal.data['jadwal_tahunan'], [])
+
+        # Mengubah aset standar (48 bln) menjadi jenis LVA mereset kelompok & masa_manfaat_bulan ke 0
+        res_std = self.client.post(
+            '/api/aset/aset/',
+            self._valid_asset_payload(deskripsi='Barang Ganti Ke LVA'),
+            format='multipart',
+        )
+        self.assertEqual(res_std.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(res_std.data['masa_manfaat_bulan'], 48)
+
+        res_patch = self.client.patch(
+            f'/api/aset/aset/{res_std.data["id"]}/',
+            {'jenis': res_jenis.data['id']},
+            format='multipart',
+        )
+        self.assertEqual(res_patch.status_code, status.HTTP_200_OK)
+        self.assertEqual(res_patch.data['kelompok'], lva_kel.id)
+        self.assertEqual(res_patch.data['masa_manfaat_bulan'], 0)
+
+        res_patch_detail = self.client.get(f'/api/aset/aset/{res_std.data["id"]}/')
+        self.assertEqual(res_patch_detail.status_code, status.HTTP_200_OK)
+        self.assertFalse(res_patch_detail.data['penyusutan']['is_calculable'])
+
+    def test_master_jenis_kode_max_4_chars_and_migration_shortener(self):
+        import importlib
+        from django.apps import apps
+
+        self.client.force_authenticate(user=self.admin)
+
+        # Tolak singkatan > 4 huruf dan simbol tidak valid
+        for bad_kode in ('TERMO', 'AUTOCL', 'AC-1', 'A B'):
+            res_bad = self.client.post(
+                '/api/aset/jenis/',
+                {
+                    'kategori': self.kategori.id,
+                    'kelompok_default': self.kelompok.id,
+                    'kode': bad_kode,
+                    'nama': f'Alat {bad_kode}',
+                },
+                format='json',
+            )
+            self.assertEqual(res_bad.status_code, status.HTTP_400_BAD_REQUEST, msg=f'Should reject {bad_kode}')
+            self.assertIn('kode', res_bad.data)
+
+        # Terima <= 4 huruf & normalisasi ke huruf kapital
+        res_ok = self.client.post(
+            '/api/aset/jenis/',
+            {
+                'kategori': self.kategori.id,
+                'kelompok_default': self.kelompok.id,
+                'kode': 'term',
+                'nama': 'Termometer Uji',
+            },
+            format='json',
+        )
+        self.assertEqual(res_ok.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(res_ok.data['kode'], 'TERM')
+
+        # Verifikasi fungsi migrasi 0015 menyingkat data eksisting > 4 huruf & sinkronisasi kode_aset
+        kat_pe = AsetKategori.objects.create(kode='PE2', nama='Elektronik Short')
+        j_auto = AsetJenis.objects.create(
+            kategori=kat_pe, kode='AUTOCL', nama='Autoclave', kelompok_default=self.kelompok,
+        )
+        j_end1 = AsetJenis.objects.create(
+            kategori=kat_pe, kode='ENDSET', nama='Endodontic Set', kelompok_default=self.kelompok,
+        )
+        j_end2 = AsetJenis.objects.create(
+            kategori=kat_pe, kode='ENDSE1', nama='Endodonty set', kelompok_default=self.kelompok,
+        )
+        a_auto = Aset.objects.create(
+            jenis=j_auto,
+            kode_aset='PE2-AUTOCL-2026-0001',
+            deskripsi='Autoclave CSSD',
+            merk='Hirayama',
+            spesifikasi='50L',
+            unit=self.unit,
+            ruangan=self.ruangan,
+            lokasi_teks='CSSD',
+            status_kelayakan='A',
+            status_aset='aktif',
+            status_kepemilikan='milik_rs',
+        )
+
+        mig0015 = importlib.import_module('aset.migrations.0015_shorten_jenis_kode_max4')
+        mig0015.shorten_existing_jenis_codes(apps, None)
+        mig0015.shorten_existing_jenis_codes(apps, None)  # Idempoten
+
+        for obj in (j_auto, j_end1, j_end2, a_auto):
+            obj.refresh_from_db()
+
+        self.assertEqual(j_auto.kode, 'AUTO')
+        self.assertLessEqual(len(j_end1.kode), 4)
+        self.assertLessEqual(len(j_end2.kode), 4)
+        self.assertNotEqual(j_end1.kode, j_end2.kode)
+        self.assertEqual(a_auto.kode_aset, 'PE2-AUTO-2026-0001')
+        self.assertTrue(
+            AsetRiwayat.objects.filter(aset=a_auto, catatan__contains='PE2-AUTOCL-2026-0001 menjadi PE2-AUTO-2026-0001').exists()
+        )
+
+    def test_status_kepemilikan_and_status_operasional_restrictions(self):
+        """
+        Verifikasi pembatasan Status Kepemilikan (hanya Milik RS, Hibah, KSO)
+        dan Status Operasional pada form/API aset (hanya Aktif, Dalam Perbaikan, Tidak Digunakan),
+        serta perlindungan status workflow (Afkir lewat menu Afkir, Dipinjamkan lewat Peminjaman).
+        """
+        from django.apps import apps
+        import importlib
+        from .models import AsetPenghapusan
+
+        self.client.force_authenticate(user=self.admin)
+
+        # 1. Kepemilikan valid: milik_rs, hibah, kso
+        for code, expected_label in (('milik_rs', 'Milik RS'), ('hibah', 'Hibah'), ('kso', 'KSO')):
+            res_own = self.client.post(
+                '/api/aset/aset/',
+                self._valid_asset_payload(
+                    deskripsi=f'Aset {expected_label}',
+                    status_kepemilikan=code,
+                ),
+                format='multipart',
+            )
+            self.assertEqual(res_own.status_code, status.HTTP_201_CREATED)
+            res_det = self.client.get(f'/api/aset/aset/{res_own.data["id"]}/')
+            self.assertEqual(res_det.data['status_kepemilikan'], code)
+            self.assertEqual(res_det.data['status_kepemilikan_label'], expected_label)
+
+        # 2. Kepemilikan lama / non-standar ditolak 400
+        for bad_own in ('milik_sendiri', 'sewa', 'pinjam_pakai'):
+            res_bad_own = self.client.post(
+                '/api/aset/aset/',
+                self._valid_asset_payload(
+                    deskripsi=f'Aset Invalid {bad_own}',
+                    status_kepemilikan=bad_own,
+                ),
+                format='multipart',
+            )
+            self.assertEqual(res_bad_own.status_code, status.HTTP_400_BAD_REQUEST)
+            self.assertIn('status_kepemilikan', res_bad_own.data)
+
+        # 3. Status operasional valid saat create: aktif, dalam_perbaikan, tidak_digunakan
+        res_valid_ops = self.client.post(
+            '/api/aset/aset/',
+            self._valid_asset_payload(
+                deskripsi='Aset Standby',
+                status_aset='tidak_digunakan',
+            ),
+            format='multipart',
+        )
+        self.assertEqual(res_valid_ops.status_code, status.HTTP_201_CREATED)
+        aset_id = res_valid_ops.data['id']
+
+        # 4. Tidak boleh set afkir/dijual/hilang/dipinjamkan langsung via POST maupun PATCH aset
+        for blocked_status in ('afkir', 'dijual', 'hilang', 'dipinjamkan'):
+            res_post_blocked = self.client.post(
+                '/api/aset/aset/',
+                self._valid_asset_payload(
+                    deskripsi=f'Aset Blocked {blocked_status}',
+                    status_aset=blocked_status,
+                ),
+                format='multipart',
+            )
+            self.assertEqual(res_post_blocked.status_code, status.HTTP_400_BAD_REQUEST)
+            self.assertIn('status_aset', res_post_blocked.data)
+
+            res_patch_blocked = self.client.patch(
+                f'/api/aset/aset/{aset_id}/',
+                {'status_aset': blocked_status},
+                format='json',
+            )
+            self.assertEqual(res_patch_blocked.status_code, status.HTTP_400_BAD_REQUEST)
+            self.assertIn('status_aset', res_patch_blocked.data)
+
+        # 5. Jika aset sudah berstatus afkir (misal melalui prosedur menu Penghapusan & Afkir),
+        #    edit catatan masih bisa dilakukan, namun status_aset tidak boleh diubah manual ke aktif
+        aset_obj = Aset.objects.get(pk=aset_id)
+        AsetPenghapusan.objects.create(
+            aset=aset_obj,
+            alasan='rusak_berat',
+            metode_penghapusan='pemusnahan',
+            uraian_alasan='Uji afkir',
+            status='selesai',
+            diajukan_oleh=self.admin,
+        )
+        aset_obj.status_aset = 'afkir'
+        aset_obj.save(update_fields=['status_aset'])
+
+        res_edit_note = self.client.patch(
+            f'/api/aset/aset/{aset_id}/',
+            {'catatan': 'Sudah diarsipkan berita acara'},
+            format='json',
+        )
+        self.assertEqual(res_edit_note.status_code, status.HTTP_200_OK)
+        self.assertEqual(res_edit_note.data['status_aset'], 'afkir')
+
+        res_revert_afkir = self.client.patch(
+            f'/api/aset/aset/{aset_id}/',
+            {'status_aset': 'aktif'},
+            format='json',
+        )
+        self.assertEqual(res_revert_afkir.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('status_aset', res_revert_afkir.data)
+
+        # 6. Verifikasi fungsi migrasi 0016 mengonversi milik_sendiri / legacy -> milik_rs
+        aset_legacy = Aset.objects.create(
+            jenis=self.jenis,
+            kode_aset='TST_AM-TST_USG-2026-8888',
+            deskripsi='Aset Legacy Kepemilikan',
+            merk='Mindray',
+            spesifikasi='Old',
+            unit=self.unit,
+            ruangan=self.ruangan,
+            lokasi_teks='Poli',
+            status_kelayakan='A',
+            status_aset='aktif',
+            status_kepemilikan='milik_sendiri',
+        )
+        mig0016 = importlib.import_module('aset.migrations.0016_update_status_kepemilikan_milik_rs')
+        mig0016.normalize_status_kepemilikan(apps, None)
+        aset_legacy.refresh_from_db()
+        self.assertEqual(aset_legacy.status_kepemilikan, 'milik_rs')
+
+    def test_decouple_ruangan_migration_and_cross_unit_usage(self):
+        from django.apps import apps
+        import importlib
+
+        mig0018 = importlib.import_module('aset.migrations.0018_decouple_asetruangan_from_unit')
+        mig0018.deduplicate_and_ensure_poli1(apps, None)
+        mig0018.deduplicate_and_ensure_poli1(apps, None)
+
+        poli1_qs = AsetRuangan.objects.filter(nama='Ruang Poli 1', is_active=True)
+        self.assertEqual(poli1_qs.count(), 1)
+        poli1 = poli1_qs.first()
+
+        # Beberapa unit berbeda (Kebidanan & Rawat Jalan) bebas memakai ruangan yang sama
+        unit_bidan, _ = Unit.objects.get_or_create(nama='Kebidanan')
+        unit_rajal, _ = Unit.objects.get_or_create(nama='Rawat Jalan')
+        self.client.force_authenticate(user=self.admin)
+
+        res_bidan = self.client.post(
+            '/api/aset/aset/',
+            self._valid_asset_payload(
+                unit=unit_bidan.id,
+                ruangan=poli1.id,
+                lokasi_teks='Poli 1',
+                deskripsi='Doppler Janin Poli 1',
+            ),
+            format='multipart',
+        )
+        self.assertEqual(res_bidan.status_code, status.HTTP_201_CREATED)
+
+        res_rajal = self.client.post(
+            '/api/aset/aset/',
+            self._valid_asset_payload(
+                unit=unit_rajal.id,
+                ruangan=poli1.id,
+                lokasi_teks='Poli 1',
+                deskripsi='Meja Periksa Poli 1',
+            ),
+            format='multipart',
+        )
+        self.assertEqual(res_rajal.status_code, status.HTTP_201_CREATED)
+
+        # Pembuatan ruangan baru dengan nama duplikat (case-insensitive) ditolak
+        res_dup_room = self.client.post(
+            '/api/aset/ruangan/',
+            {'nama': 'ruang poli 1', 'lantai_gedung': 'Lantai 1'},
+            format='json',
+        )
+        self.assertEqual(res_dup_room.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('nama', res_dup_room.data)
+
+    @override_settings(GEMINI_API_KEY='test-gemini-key')
+    def test_ai_asset_suggestions_web_grounded_and_kelompok_normalization(self):
+        from unittest.mock import patch, MagicMock
+        from .services import AI_SUGGESTION_CACHE, get_ai_asset_suggestions
+
+        AI_SUGGESTION_CACHE.clear()
+        fake_response = MagicMock()
+        fake_response.status_code = 200
+        fake_response.json.return_value = {
+            'candidates': [
+                {
+                    'content': {
+                        'parts': [
+                            {
+                                'text': '[{"nama": "Cardiotocograph (CTG)", "kode": "CTGMCH", "kategori_kode": "AM", "kelompok_kode": "K2", "penjelasan": "Alat pantau janin"}]'
+                            }
+                        ]
+                    },
+                    'groundingMetadata': {
+                        'webSearchQueries': ['cardiotocograph medical device']
+                    },
+                }
+            ]
+        }
+
+        with patch('aset.services.requests.post', return_value=fake_response) as mock_post:
+            result = get_ai_asset_suggestions('CTG Kebidanan')
+
+        self.assertEqual(mock_post.call_count, 1)
+        sent_payload = mock_post.call_args.kwargs['json']
+        self.assertIn('tools', sent_payload)
+        self.assertEqual(result['source'], 'gemini_ai')
+        self.assertTrue(result['web_grounded'])
+        self.assertEqual(len(result['results']), 1)
+        self.assertEqual(result['results'][0]['kode'], 'CTGM')
+        self.assertEqual(result['results'][0]['kelompok_kode'], 'KEL2')
+
+        self.client.force_authenticate(user=self.admin)
+        res_api = self.client.get('/api/aset/jenis/suggest/', {'q': 'CTG Kebidanan'})
+        self.assertEqual(res_api.status_code, status.HTTP_200_OK)
+        self.assertEqual(res_api.data['source'], 'gemini_ai')
+        self.assertTrue(res_api.data['web_grounded'])
+
+
+
 
 
 

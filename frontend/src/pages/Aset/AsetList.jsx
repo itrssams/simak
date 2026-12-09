@@ -29,11 +29,13 @@ import UpdateKelayakanModal from './UpdateKelayakanModal';
 import AsetDetailModal from './AsetDetailModal';
 import QrLabelModal from './QrLabelModal';
 import LaporPerbaikanModal from './LaporPerbaikanModal';
+import AsetMultiSelect from './AsetMultiSelect';
 import useBodyScrollLock from './useBodyScrollLock';
 import { formatRupiahDisplay, handleRupiahInputChange } from './asetFormat';
 import {
     isSuperAdminUser,
     isAsetManagerUser,
+    canVerifyAsetUser,
     isFinancialViewerUser,
     getUserUnitId,
     getAccessibleUnitIds,
@@ -47,11 +49,12 @@ export default function AsetList() {
 
     const isSuperAdmin = isSuperAdminUser(user);
     const isAsetAdmin = isAsetManagerUser(user);
+    const canVerifyAset = canVerifyAsetUser(user);
     const isFinancialViewer = isFinancialViewerUser(user);
     const userUnitId = getUserUnitId(user);
     const accessibleUnitIds = getAccessibleUnitIds(user);
     const canFilterUnits = Boolean(
-        isAsetAdmin || isFinancialViewer || (Array.isArray(accessibleUnitIds) && accessibleUnitIds.length > 1)
+        isAsetAdmin || canVerifyAset || isFinancialViewer || (Array.isArray(accessibleUnitIds) && accessibleUnitIds.length > 1)
     );
 
     const [assets, setAssets] = useState([]);
@@ -70,13 +73,17 @@ export default function AsetList() {
 
     // Filters from query params or default
     const queryParams = new URLSearchParams(location.search);
+    const parseParamList = (key) => {
+        const vals = queryParams.getAll(key).flatMap(v => String(v).split(',')).map(v => v.trim()).filter(Boolean);
+        return Array.from(new Set(vals));
+    };
     const [search, setSearch] = useState(queryParams.get('q') || '');
     const [selectedUnit, setSelectedUnit] = useState(queryParams.get('unit_id') || '');
     const [selectedRuangan, setSelectedRuangan] = useState(queryParams.get('ruangan_id') || '');
     const [selectedKategori, setSelectedKategori] = useState(queryParams.get('kategori_kode') || '');
-    const [selectedKelayakan, setSelectedKelayakan] = useState(queryParams.get('status_kelayakan') || '');
-    const [selectedStatusData, setSelectedStatusData] = useState(queryParams.get('status_data') || '');
-    const [selectedVerifikasi, setSelectedVerifikasi] = useState(queryParams.get('status_verifikasi') || '');
+    const [selectedKelayakan, setSelectedKelayakan] = useState(() => parseParamList('status_kelayakan'));
+    const [selectedStatusData, setSelectedStatusData] = useState(() => parseParamList('status_data'));
+    const [selectedVerifikasi, setSelectedVerifikasi] = useState(() => parseParamList('status_verifikasi'));
 
     // Modals
     const [isFormOpen, setIsFormOpen] = useState(false);
@@ -139,9 +146,9 @@ export default function AsetList() {
             if (selectedUnit) params.unit_id = selectedUnit;
             if (selectedRuangan) params.ruangan_id = selectedRuangan;
             if (selectedKategori) params.kategori_kode = selectedKategori;
-            if (selectedKelayakan) params.status_kelayakan = selectedKelayakan;
-            if (selectedStatusData) params.status_data = selectedStatusData;
-            if (selectedVerifikasi) params.status_verifikasi = selectedVerifikasi;
+            if (selectedKelayakan.length > 0) params.status_kelayakan = selectedKelayakan.join(',');
+            if (selectedStatusData.length > 0) params.status_data = selectedStatusData.join(',');
+            if (selectedVerifikasi.length > 0) params.status_verifikasi = selectedVerifikasi.join(',');
 
             const res = await api.get('/aset/aset/', { params });
             if (res.data && res.data.results) {
@@ -180,9 +187,7 @@ export default function AsetList() {
     };
 
     const openVerifyModal = (aset) => {
-        const unitRooms = ruanganList.filter(
-            r => String(r.unit) === String(aset.unit) && r.is_active !== false
-        );
+        const activeRooms = ruanganList.filter(r => r.is_active !== false);
         setVerifyTarget(aset);
         setVerifyNote('');
         setVerifyNewRoomFloor('');
@@ -194,9 +199,12 @@ export default function AsetList() {
         if (aset.ruangan) {
             setVerifyMode('existing');
             setVerifyRuanganId(String(aset.ruangan));
-        } else if (unitRooms.length > 0) {
+        } else if (activeRooms.length > 0) {
+            const matchedRoom = activeRooms.find(
+                r => r.nama.toLowerCase() === String(aset.lokasi_teks || '').trim().toLowerCase()
+            );
             setVerifyMode('existing');
-            setVerifyRuanganId(String(unitRooms[0].id));
+            setVerifyRuanganId(matchedRoom ? String(matchedRoom.id) : '');
         } else {
             setVerifyMode('create');
             setVerifyRuanganId('');
@@ -290,14 +298,14 @@ export default function AsetList() {
         try {
             toast.info('Menyiapkan seluruh data inventaris untuk diekspor...');
             const params = {
-                status_verifikasi: selectedVerifikasi || 'terverifikasi',
+                status_verifikasi: selectedVerifikasi.length > 0 ? selectedVerifikasi.join(',') : 'terverifikasi',
             };
             if (search) params.q = search;
             if (selectedUnit) params.unit_id = selectedUnit;
             if (selectedRuangan) params.ruangan_id = selectedRuangan;
             if (selectedKategori) params.kategori_kode = selectedKategori;
-            if (selectedKelayakan) params.status_kelayakan = selectedKelayakan;
-            if (selectedStatusData) params.status_data = selectedStatusData;
+            if (selectedKelayakan.length > 0) params.status_kelayakan = selectedKelayakan.join(',');
+            if (selectedStatusData.length > 0) params.status_data = selectedStatusData.join(',');
 
             const res = await api.get('/aset/aset/', { params });
             const allItems = res.data.results || (Array.isArray(res.data) ? res.data : []);
@@ -366,16 +374,10 @@ export default function AsetList() {
         ? units
         : units.filter(u => accessibleUnitIds.includes(Number(u.id)));
 
-    const visibleRuanganList = accessibleUnitIds === null
-        ? ruanganList
-        : ruanganList.filter(r => accessibleUnitIds.includes(Number(r.unit)));
+    const filteredRuangan = ruanganList;
 
-    const filteredRuangan = selectedUnit
-        ? visibleRuanganList.filter(r => String(r.unit) === String(selectedUnit))
-        : visibleRuanganList;
-
-    const verifyUnitRooms = verifyTarget
-        ? ruanganList.filter(r => String(r.unit) === String(verifyTarget.unit) && r.is_active !== false)
+    const verifyActiveRooms = verifyTarget
+        ? ruanganList.filter(r => r.is_active !== false)
         : [];
 
     return (
@@ -440,7 +442,7 @@ export default function AsetList() {
                     <select
                         className="aset-select"
                         value={selectedUnit}
-                        onChange={e => { setSelectedUnit(e.target.value); setSelectedRuangan(''); setPage(1); }}
+                        onChange={e => { setSelectedUnit(e.target.value); setPage(1); }}
                     >
                         <option value="">Semua Unit</option>
                         {visibleUnits.map(u => (
@@ -474,45 +476,51 @@ export default function AsetList() {
                 </select>
 
                 {/* Filter Kelayakan */}
-                <select
-                    className="aset-select"
-                    value={selectedKelayakan}
-                    onChange={e => { setSelectedKelayakan(e.target.value); setPage(1); }}
-                >
-                    <option value="">Semua Kelayakan</option>
-                    <option value="A">Sangat Layak (A)</option>
-                    <option value="B">Layak (B)</option>
-                    <option value="C">Cukup Layak (C)</option>
-                    <option value="D">Kurang Layak (D)</option>
-                    <option value="E">Tidak Layak (E)</option>
-                </select>
+                <AsetMultiSelect
+                    options={[
+                        { value: 'A', label: 'Sangat Layak (A)' },
+                        { value: 'B', label: 'Layak (B)' },
+                        { value: 'C', label: 'Cukup Layak (C)' },
+                        { value: 'D', label: 'Kurang Layak (D)' },
+                        { value: 'E', label: 'Tidak Layak (E)' },
+                    ]}
+                    selected={selectedKelayakan}
+                    onChange={(next) => { setSelectedKelayakan(next); setPage(1); }}
+                    placeholder="Semua Kelayakan"
+                    title="Filter Kelayakan (Multi-pilih)"
+                    countLabel="Kelayakan"
+                />
 
                 {/* Filter Status Data */}
                 {isFinancialViewer && (
-                    <select
-                        className="aset-select"
-                        value={selectedStatusData}
-                        onChange={e => { setSelectedStatusData(e.target.value); setPage(1); }}
-                    >
-                        <option value="">Semua Status Data</option>
-                        <option value="lengkap">Data Lengkap</option>
-                        <option value="belum_lengkap">Belum Lengkap</option>
-                    </select>
+                    <AsetMultiSelect
+                        options={[
+                            { value: 'lengkap', label: 'Data Lengkap' },
+                            { value: 'belum_lengkap', label: 'Belum Lengkap' },
+                        ]}
+                        selected={selectedStatusData}
+                        onChange={(next) => { setSelectedStatusData(next); setPage(1); }}
+                        placeholder="Semua Status Data"
+                        title="Filter Status Data (Multi-pilih)"
+                        countLabel="Status Data"
+                    />
                 )}
 
                 {/* Filter Status Verifikasi */}
-                <select
-                    className="aset-select"
-                    value={selectedVerifikasi}
-                    onChange={e => { setSelectedVerifikasi(e.target.value); setPage(1); }}
-                >
-                    <option value="">Semua Status Verifikasi</option>
-                    <option value="terverifikasi">Terverifikasi</option>
-                    <option value="menunggu_verifikasi">Menunggu Verifikasi</option>
-                    <option value="ditolak">Ditolak (Perlu Perbaikan)</option>
-                </select>
+                <AsetMultiSelect
+                    options={[
+                        { value: 'terverifikasi', label: 'Terverifikasi' },
+                        { value: 'menunggu_verifikasi', label: 'Menunggu Verifikasi' },
+                        { value: 'ditolak', label: 'Ditolak (Perlu Perbaikan)' },
+                    ]}
+                    selected={selectedVerifikasi}
+                    onChange={(next) => { setSelectedVerifikasi(next); setPage(1); }}
+                    placeholder="Semua Status Verifikasi"
+                    title="Filter Verifikasi (Multi-pilih)"
+                    countLabel="Verifikasi"
+                />
 
-                {(search || selectedUnit || selectedRuangan || selectedKategori || selectedKelayakan || selectedStatusData || selectedVerifikasi) && (
+                {(search || selectedUnit || selectedRuangan || selectedKategori || selectedKelayakan.length > 0 || selectedStatusData.length > 0 || selectedVerifikasi.length > 0) && (
                     <button
                         type="button"
                         className="btn-aset btn-aset-secondary"
@@ -521,9 +529,9 @@ export default function AsetList() {
                             setSelectedUnit('');
                             setSelectedRuangan('');
                             setSelectedKategori('');
-                            setSelectedKelayakan('');
-                            setSelectedStatusData('');
-                            setSelectedVerifikasi('');
+                            setSelectedKelayakan([]);
+                            setSelectedStatusData([]);
+                            setSelectedVerifikasi([]);
                             setPage(1);
                         }}
                     >
@@ -648,6 +656,8 @@ export default function AsetList() {
                                                 <span className="aset-num-cell is-success">
                                                     {formatRp(item.penyusutan.nilai_buku)}
                                                 </span>
+                                            ) : item.kelompok_disusutkan === false ? (
+                                                <span className="aset-cell-muted">Tidak Disusutkan</span>
                                             ) : (
                                                 <span className="aset-cell-muted">—</span>
                                             )}
@@ -679,8 +689,8 @@ export default function AsetList() {
                                                 </>
                                             )}
 
-                                            {/* Verifikasi / Tolak oleh Admin Aset (Mas Febry / Pak Edy / Bu Nevi) */}
-                                            {isAsetAdmin && item.status_verifikasi !== 'terverifikasi' && (
+                                            {/* Verifikasi / Tolak oleh Verifikator Aset */}
+                                            {canVerifyAset && item.status_verifikasi !== 'terverifikasi' && (
                                                 <>
                                                     <button
                                                         type="button"
@@ -848,16 +858,16 @@ export default function AsetList() {
                                 )}
 
                                 <div className="aset-form-group">
-                                    <label className="aset-form-label">Ruangan Master ({verifyTarget.unit_nama}) *</label>
+                                    <label className="aset-form-label">Ruangan Master *</label>
                                     <div style={{ display: 'flex', gap: '8px', marginBottom: '8px' }}>
                                         <button
                                             type="button"
                                             className={`btn-aset ${verifyMode === 'existing' ? 'btn-aset-primary' : 'btn-aset-secondary'}`}
                                             onClick={() => setVerifyMode('existing')}
-                                            disabled={verifyUnitRooms.length === 0}
+                                            disabled={verifyActiveRooms.length === 0}
                                             style={{ flex: 1, justifyContent: 'center' }}
                                         >
-                                            Pilih yang Ada ({verifyUnitRooms.length})
+                                            Pilih yang Ada ({verifyActiveRooms.length})
                                         </button>
                                         <button
                                             type="button"
@@ -877,7 +887,7 @@ export default function AsetList() {
                                             required
                                         >
                                             <option value="">-- Pilih Ruangan Master --</option>
-                                            {verifyUnitRooms.map(r => (
+                                            {verifyActiveRooms.map(r => (
                                                 <option key={r.id} value={r.id}>
                                                     {r.nama}{r.lantai_gedung ? ` (${r.lantai_gedung})` : ''}
                                                 </option>

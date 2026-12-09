@@ -66,6 +66,8 @@ const initialForm = {
     is_logistik: false,
     is_akuntansi: false,
     is_sdm: false,
+    is_aset_admin: false,
+    is_aset_verifikator: false,
     unit: '',
     password: '',
     is_active: true,
@@ -217,6 +219,8 @@ export default function ManajemenUser() {
             is_logistik: Boolean(u.is_logistik),
             is_akuntansi: Boolean(u.is_akuntansi),
             is_sdm: Boolean(u.is_sdm),
+            is_aset_admin: Boolean(u.is_aset_admin),
+            is_aset_verifikator: Boolean(u.is_aset_verifikator),
             unit: u.unit || '',
             password: '',
             is_active: u.is_active,
@@ -277,6 +281,8 @@ export default function ManajemenUser() {
                 is_logistik: form.is_logistik,
                 is_akuntansi: form.is_akuntansi,
                 is_sdm: form.is_sdm,
+                is_aset_admin: form.is_aset_admin,
+                is_aset_verifikator: form.is_aset_verifikator,
                 unit: form.unit ? Number(form.unit) : null,
             });
             showSuccess(`Akun ${modalEdit.username} berhasil diupdate.`);
@@ -852,6 +858,8 @@ function RoleBadge({ user }) {
             {user?.is_logistik && <span className="mu-badge" style={{ background: '#ecfeff', color: '#0e7490', borderColor: '#a5f3fc' }}>Logistik</span>}
             {user?.is_akuntansi && <span className="mu-badge" style={{ background: '#f5f3ff', color: '#7c3aed', borderColor: '#ddd6fe' }}>Akuntansi</span>}
             {user?.is_sdm && <span className="mu-badge" style={{ background: '#e0e7ff', color: '#3730a3', borderColor: '#c7d2fe' }}>SDM</span>}
+            {user?.is_aset_admin && <span className="mu-badge" style={{ background: '#fef3c7', color: '#92400e', borderColor: '#fde68a' }}>Admin Aset</span>}
+            {user?.is_aset_verifikator && <span className="mu-badge" style={{ background: '#dcfce7', color: '#166534', borderColor: '#bbf7d0' }}>Verifikator Aset</span>}
         </div>
     );
 }
@@ -1145,6 +1153,41 @@ function UserFormModal({ title, subtitle, form, setForm, units, error, saving, o
                                                 </td>
                                                 <td colSpan={2} className="mu-perm-single">
                                                     <PermissionToggle checked={form.is_sdm} onChange={(c) => setForm({ ...form, is_sdm: c })} />
+                                                </td>
+                                            </tr>
+                                        </tbody>
+                                    </table>
+                                </div>
+
+                                <div className="mu-perm-section">
+                                    <div className="mu-perm-section-head">
+                                        <span className="mu-perm-section-icon">🏥</span> Manajemen Aset
+                                    </div>
+                                    <table className="mu-perm-matrix">
+                                        <thead>
+                                            <tr>
+                                                <th className="mu-perm-col-module">Hak Akses</th>
+                                                <th className="mu-perm-col-view">Aktif</th>
+                                                <th className="mu-perm-col-action"></th>
+                                            </tr>
+                                        </thead>
+                                        <tbody>
+                                            <tr>
+                                                <td>
+                                                    <strong>Admin Aset</strong>
+                                                    <small>Kelola penuh master aset, ruangan, jenis, harga perolehan, & laporan</small>
+                                                </td>
+                                                <td colSpan={2} className="mu-perm-single">
+                                                    <PermissionToggle checked={form.is_aset_admin} onChange={(c) => setForm({ ...form, is_aset_admin: c })} />
+                                                </td>
+                                            </tr>
+                                            <tr>
+                                                <td>
+                                                    <strong>Verifikator Aset</strong>
+                                                    <small>Hak menyetujui / menolak verifikasi pendaftaran aset unit</small>
+                                                </td>
+                                                <td colSpan={2} className="mu-perm-single">
+                                                    <PermissionToggle checked={form.is_aset_verifikator} onChange={(c) => setForm({ ...form, is_aset_verifikator: c })} />
                                                 </td>
                                             </tr>
                                         </tbody>

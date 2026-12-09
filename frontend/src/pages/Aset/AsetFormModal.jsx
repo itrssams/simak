@@ -22,15 +22,14 @@ const KELAYAKAN_OPTIONS = [
 
 const STATUS_ASET_OPTIONS = [
     { value: 'aktif', label: 'Aktif', subtext: 'Aset beroperasi di unit' },
-    { value: 'dipinjamkan', label: 'Dipinjamkan', subtext: 'Sedang dipinjamkan antarunit / pihak terkait' },
     { value: 'dalam_perbaikan', label: 'Dalam Perbaikan', subtext: 'Sedang ditangani teknisi' },
     { value: 'tidak_digunakan', label: 'Tidak Digunakan', subtext: 'Standby / dihentikan sementara' },
-    { value: 'afkir', label: 'Afkir / Dihapuskan', subtext: 'Sudah tidak digunakan permanen' },
 ];
 
+const WORKFLOW_LOCKED_STATUSES = ['afkir', 'dijual', 'hilang', 'dipinjamkan'];
+
 const KEPEMILIKAN_OPTIONS = [
-    { value: 'milik_sendiri', label: 'Milik Sendiri', subtext: 'Aset inventaris milik RS' },    
-    { value: 'pinjam_pakai', label: 'Pinjam Pakai', subtext: 'Kerja sama pinjam pakai' },
+    { value: 'milik_rs', label: 'Milik RS', subtext: 'Aset inventaris milik rumah sakit' },
     { value: 'hibah', label: 'Hibah', subtext: 'Penerimaan hibah' },
     { value: 'kso', label: 'KSO', subtext: 'Kerja Sama Operasional' },
 ];
@@ -109,6 +108,7 @@ export default function AsetFormModal({ isOpen, onClose, onSuccess, initialData 
     const { user } = useAuth();
     const toast = useToast();
     const isEdit = Boolean(initialData);
+    const isStatusAsetLocked = Boolean(isEdit && WORKFLOW_LOCKED_STATUSES.includes(initialData?.status_aset));
     const isAsetAdmin = isAsetManagerUser(user);
     const userUnitId = getUserUnitId(user);
     const accessibleUnitIds = getAccessibleUnitIds(user);
@@ -137,7 +137,7 @@ export default function AsetFormModal({ isOpen, onClose, onSuccess, initialData 
         lokasi_teks: '',
         status_kelayakan: 'A',
         status_aset: 'aktif',
-        status_kepemilikan: 'milik_sendiri',
+        status_kepemilikan: 'milik_rs',
         bulan_perolehan: '',
         harga_perolehan: '',
         garansi_mulai: '',
@@ -210,7 +210,9 @@ export default function AsetFormModal({ isOpen, onClose, onSuccess, initialData 
                     lokasi_teks: initialData.lokasi_teks || '',
                     status_kelayakan: initialData.status_kelayakan || 'A',
                     status_aset: initialData.status_aset || 'aktif',
-                    status_kepemilikan: initialData.status_kepemilikan || 'milik_sendiri',
+                    status_kepemilikan: ['milik_rs', 'hibah', 'kso'].includes(initialData.status_kepemilikan)
+                        ? initialData.status_kepemilikan
+                        : 'milik_rs',
                     bulan_perolehan: initialData.bulan_perolehan || '',
                     harga_perolehan: initialData.harga_perolehan || '',
                     garansi_mulai: initialData.garansi_mulai || '',
@@ -243,7 +245,7 @@ export default function AsetFormModal({ isOpen, onClose, onSuccess, initialData 
                     lokasi_teks: '',
                     status_kelayakan: 'A',
                     status_aset: 'aktif',
-                    status_kepemilikan: 'milik_sendiri',
+                    status_kepemilikan: 'milik_rs',
                     bulan_perolehan: '',
                     harga_perolehan: '',
                     garansi_mulai: '',
@@ -373,8 +375,10 @@ export default function AsetFormModal({ isOpen, onClose, onSuccess, initialData 
             ...prev,
             jenis: val,
             deskripsi: prev.deskripsi || jObj?.nama || '',
-            kelompok: jObj?.kelompok_default || prev.kelompok,
-            masa_manfaat_bulan: jObj?.masa_manfaat_bulan || prev.masa_manfaat_bulan,
+            kelompok: jObj ? (jObj.kelompok_default || '') : prev.kelompok,
+            masa_manfaat_bulan: jObj
+                ? (jObj.kelompok_disusutkan === false ? 0 : (jObj.masa_manfaat_bulan ?? 0))
+                : prev.masa_manfaat_bulan,
             perlu_kalibrasi: isMedis ? true : prev.perlu_kalibrasi,
         }));
     };
@@ -390,7 +394,6 @@ export default function AsetFormModal({ isOpen, onClose, onSuccess, initialData 
         setFormData(prev => ({
             ...prev,
             unit: val,
-            ruangan: '', // reset ruangan jika unit berubah
         }));
     };
 
@@ -411,10 +414,6 @@ export default function AsetFormModal({ isOpen, onClose, onSuccess, initialData 
     };
 
     const handleCreateRoomInline = async () => {
-        if (!formData.unit) {
-            toast.error('Pilih Unit Penanggung Jawab terlebih dahulu.');
-            return;
-        }
         const trimmedName = newRoomName.trim();
         if (!trimmedName) {
             toast.error('Nama ruangan baru wajib diisi.');
@@ -424,7 +423,6 @@ export default function AsetFormModal({ isOpen, onClose, onSuccess, initialData 
         try {
             const res = await api.post('/aset/ruangan/', {
                 nama: trimmedName,
-                unit: formData.unit,
                 lantai_gedung: newRoomFloor.trim(),
                 is_active: true,
             });
@@ -623,8 +621,8 @@ export default function AsetFormModal({ isOpen, onClose, onSuccess, initialData 
                 ...prev,
                 jenis: matched.id,
                 deskripsi: suggestedNama || prev.deskripsi || matched.nama || '',
-                kelompok: matched.kelompok_default || prev.kelompok,
-                masa_manfaat_bulan: matched.masa_manfaat_bulan || prev.masa_manfaat_bulan,
+                kelompok: matched.kelompok_default || '',
+                masa_manfaat_bulan: matched.kelompok_disusutkan === false ? 0 : (matched.masa_manfaat_bulan ?? 0),
                 perlu_kalibrasi: isMedis ? true : prev.perlu_kalibrasi,
             }));
             toast.success(`Jenis barang diterapkan: ${matched.nama} [${matched.kode}]`);
@@ -721,6 +719,9 @@ export default function AsetFormModal({ isOpen, onClose, onSuccess, initialData 
             ];
 
             Object.keys(formData).forEach(key => {
+                if (key === 'status_aset' && isStatusAsetLocked) {
+                    return;
+                }
                 if (key === 'kode_aset') {
                     // Mode otomatis membiarkan backend men-generate saat simpan agar bebas bentrok antrean
                     if (!isEdit && isAsetAdmin && manualKodeMode && (formData.kode_aset || '').trim()) {
@@ -806,16 +807,14 @@ export default function AsetFormModal({ isOpen, onClose, onSuccess, initialData 
 
     // Hitung options SEBELUM early return agar hook order selalu konsisten
     const filteredRuangan = useMemo(() => {
-        return formData.unit
-            ? ruanganList.filter(r => String(r.unit) === String(formData.unit))
-            : ruanganList;
-    }, [ruanganList, formData.unit]);
+        return ruanganList.filter(r => r.is_active !== false);
+    }, [ruanganList]);
 
     const jenisOptions = useMemo(() => {
         return jenisList.map(j => ({
             value: j.id,
             label: `${j.nama} [${j.kode}]`,
-            subtext: `${j.kategori_nama || j.kategori_kode || ''} • Kelas: ${j.kelompok_nama || '-'}`,
+            subtext: `${j.kategori_nama || j.kategori_kode || ''} • Kelas: ${j.kelompok_nama || '-'}${j.kelompok_disusutkan === false ? ' (Tidak Disusutkan)' : ''}`,
         }));
     }, [jenisList]);
 
@@ -832,11 +831,10 @@ export default function AsetFormModal({ isOpen, onClose, onSuccess, initialData 
 
     const ruanganOptions = useMemo(() => {
         const opts = filteredRuangan
-            .filter(r => r.is_active !== false)
             .map(r => ({
                 value: r.id,
                 label: r.nama,
-                subtext: r.lantai_gedung ? `Lantai / Gedung: ${r.lantai_gedung}` : 'Ruangan Unit',
+                subtext: r.lantai_gedung ? `Lantai / Gedung: ${r.lantai_gedung}` : 'Ruangan Master RS',
             }));
         if (!isAsetAdmin) {
             opts.push({
@@ -1235,7 +1233,7 @@ export default function AsetFormModal({ isOpen, onClose, onSuccess, initialData 
                                     <label className="aset-form-label" style={{ marginBottom: 0 }}>
                                         Ruangan Master {!isAsetAdmin ? '(atau pilih belum ada)' : '*'}
                                     </label>
-                                    {isAsetAdmin && formData.unit && (
+                                    {isAsetAdmin && (
                                         <button
                                             type="button"
                                             onClick={() => {
@@ -1266,7 +1264,6 @@ export default function AsetFormModal({ isOpen, onClose, onSuccess, initialData 
                                     placeholder="-- Pilih / Cari Ruangan --"
                                     searchPlaceholder="Ketik nama ruangan..."
                                     required
-                                    disabled={!formData.unit}
                                 />
                                 {formData.ruangan === UNLISTED_ROOM_VALUE && (
                                     <div style={{ fontSize: '11px', color: '#f59e0b', marginTop: '4px', lineHeight: 1.35 }}>
@@ -1343,15 +1340,46 @@ export default function AsetFormModal({ isOpen, onClose, onSuccess, initialData 
                                 />
                             </div>
                             <div className="aset-form-group">
-                                <label className="aset-form-label">Status Operasional *</label>
-                                <SearchableSelect
-                                    options={STATUS_ASET_OPTIONS}
-                                    value={formData.status_aset}
-                                    onChange={val => setFormData({ ...formData, status_aset: val })}
-                                    placeholder="-- Pilih Status Operasional --"
-                                    searchPlaceholder="Cari status operasional..."
-                                    required
-                                />
+                                <label className="aset-form-label" style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+                                    <span>Status Operasional *</span>
+                                    {isStatusAsetLocked && <Lock size={11} color="#fbbf24" title="Terkunci oleh prosedur modul terkait" />}
+                                </label>
+                                {isStatusAsetLocked ? (
+                                    <>
+                                        <div className="aset-readonly-box">
+                                            <span>
+                                                {initialData?.status_aset_label ||
+                                                    (formData.status_aset === 'dipinjamkan'
+                                                        ? 'Dipinjamkan'
+                                                        : formData.status_aset === 'dijual'
+                                                            ? 'Dijual'
+                                                            : formData.status_aset === 'hilang'
+                                                                ? 'Hilang'
+                                                                : 'Afkir / Dihapuskan')}
+                                            </span>
+                                            <Lock size={12} color="#fbbf24" />
+                                        </div>
+                                        <small style={{ display: 'block', marginTop: '4px', fontSize: '11px', color: 'var(--gdg-muted)', lineHeight: 1.35 }}>
+                                            {formData.status_aset === 'dipinjamkan'
+                                                ? 'Dikelola otomatis oleh menu Mutasi & Peminjaman.'
+                                                : 'Dikelola oleh prosedur di menu Penghapusan & Afkir.'}
+                                        </small>
+                                    </>
+                                ) : (
+                                    <>
+                                        <SearchableSelect
+                                            options={STATUS_ASET_OPTIONS}
+                                            value={formData.status_aset}
+                                            onChange={val => setFormData({ ...formData, status_aset: val })}
+                                            placeholder="-- Pilih Status Operasional --"
+                                            searchPlaceholder="Cari status operasional..."
+                                            required
+                                        />
+                                        <small style={{ display: 'block', marginTop: '4px', fontSize: '11px', color: 'var(--gdg-muted)', lineHeight: 1.35 }}>
+                                            Untuk afkir aset, gunakan prosedur di menu Penghapusan &amp; Afkir.
+                                        </small>
+                                    </>
+                                )}
                             </div>
                             <div className="aset-form-group">
                                 <label className="aset-form-label">Status Kepemilikan *</label>
@@ -1374,57 +1402,59 @@ export default function AsetFormModal({ isOpen, onClose, onSuccess, initialData 
                                     <Lock size={11} />
                                     {isAsetAdmin
                                         ? 'Tanggal & Nominal Khusus Admin Aset • Tahun Tanggal dipakai auto-kode'
-                                        : 'Tanggal & Nominal dikunci (khusus Admin Aset)'}
+                                        : 'Kelas aset otomatis mengikuti Jenis Barang (PMK 72/2023)'}
                                 </span>
                             </div>
 
-                            <div style={{ display: 'grid', gridTemplateColumns: '175px 1.1fr 1.6fr', gap: '12px' }}>
-                                <div className="aset-form-group" style={{ margin: 0 }}>
-                                    <label
-                                        className="aset-form-label"
-                                        title={isAsetAdmin ? 'Opsional; tahun dipakai sebagai tahun pada kode aset otomatis' : 'Khusus diisi Admin Aset'}
-                                    >
-                                        Tanggal Perolehan
-                                    </label>
-                                    <div style={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
-                                        <DateField
-                                            value={formData.bulan_perolehan}
-                                            onChange={val => setFormData({ ...formData, bulan_perolehan: val })}
-                                            placeholder={isAsetAdmin ? 'Pilih tanggal...' : 'Khusus Admin Aset'}
-                                            disabled={!isAsetAdmin}
-                                        />
-                                        {isAsetAdmin && formData.bulan_perolehan && (
-                                            <button
-                                                type="button"
-                                                onClick={() => setFormData({ ...formData, bulan_perolehan: '' })}
-                                                className="aset-modal-close"
-                                                style={{ position: 'absolute', right: '6px', padding: '2px', opacity: 0.75 }}
-                                                title="Kosongkan tanggal perolehan"
-                                                aria-label="Kosongkan tanggal perolehan"
+                            <div style={{ display: 'grid', gridTemplateColumns: isAsetAdmin ? '175px 1.1fr 1.6fr' : '1fr', gap: '12px' }}>
+                                {isAsetAdmin && (
+                                    <>
+                                        <div className="aset-form-group" style={{ margin: 0 }}>
+                                            <label
+                                                className="aset-form-label"
+                                                title="Opsional; tahun dipakai sebagai tahun pada kode aset otomatis"
                                             >
-                                                <X size={13} />
-                                            </button>
-                                        )}
-                                    </div>
-                                </div>
-                                <div className="aset-form-group" style={{ margin: 0 }}>
-                                    <label
-                                        className="aset-form-label"
-                                        title={isAsetAdmin ? 'Opsional; nominal harga perolehan aset' : 'Khusus diisi Admin Aset'}
-                                    >
-                                        Nominal Perolehan (Rp)
-                                    </label>
-                                    <input
-                                        type="text"
-                                        className="aset-form-input"
-                                        style={{ fontWeight: 600, letterSpacing: '0.02em' }}
-                                        placeholder={isAsetAdmin ? 'Rp 0' : 'Khusus Admin Aset'}
-                                        value={hargaDisplay}
-                                        onChange={handleHargaChange}
-                                        disabled={!isAsetAdmin}
-                                        title={isAsetAdmin ? 'Masukkan nominal perolehan aset (opsional)' : 'Kolom Nominal Perolehan khusus diisi Admin Aset'}
-                                    />
-                                </div>
+                                                Tanggal Perolehan
+                                            </label>
+                                            <div style={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
+                                                <DateField
+                                                    value={formData.bulan_perolehan}
+                                                    onChange={val => setFormData({ ...formData, bulan_perolehan: val })}
+                                                    placeholder="Pilih tanggal..."
+                                                />
+                                                {formData.bulan_perolehan && (
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setFormData({ ...formData, bulan_perolehan: '' })}
+                                                        className="aset-modal-close"
+                                                        style={{ position: 'absolute', right: '6px', padding: '2px', opacity: 0.75 }}
+                                                        title="Kosongkan tanggal perolehan"
+                                                        aria-label="Kosongkan tanggal perolehan"
+                                                    >
+                                                        <X size={13} />
+                                                    </button>
+                                                )}
+                                            </div>
+                                        </div>
+                                        <div className="aset-form-group" style={{ margin: 0 }}>
+                                            <label
+                                                className="aset-form-label"
+                                                title="Opsional; nominal harga perolehan aset"
+                                            >
+                                                Nominal Perolehan (Rp)
+                                            </label>
+                                            <input
+                                                type="text"
+                                                className="aset-form-input"
+                                                style={{ fontWeight: 600, letterSpacing: '0.02em' }}
+                                                placeholder="Rp 0"
+                                                value={hargaDisplay}
+                                                onChange={handleHargaChange}
+                                                title="Masukkan nominal perolehan aset (opsional)"
+                                            />
+                                        </div>
+                                    </>
+                                )}
                                 <div className="aset-form-group" style={{ margin: 0 }}>
                                     <label className="aset-form-label" style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
                                         <span>Kelas Aset</span>
@@ -1435,8 +1465,10 @@ export default function AsetFormModal({ isOpen, onClose, onSuccess, initialData 
                                             {selectedKelompok ? selectedKelompok.nama : 'Pilih jenis barang terlebih dahulu'}
                                         </span>
                                         {selectedKelompok && (
-                                            <span style={{ fontSize: '11px', color: '#0284c7', fontFamily: 'monospace', flexShrink: 0 }}>
-                                                {selectedKelompok.masa_manfaat_tahun} Thn ({selectedKelompok.tarif_garis_lurus}%)
+                                            <span style={{ fontSize: '11px', color: selectedKelompok.disusutkan === false ? '#94a3b8' : '#0284c7', fontFamily: 'monospace', flexShrink: 0 }}>
+                                                {selectedKelompok.disusutkan === false
+                                                    ? 'Tidak Disusutkan (0%)'
+                                                    : `${selectedKelompok.masa_manfaat_tahun} Thn (${selectedKelompok.tarif_garis_lurus}%)`}
                                             </span>
                                         )}
                                     </div>

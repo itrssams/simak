@@ -6,7 +6,7 @@ import { useAuth } from '../../context/AuthContext';
 import './Aset.css';
 import AsetFormModal from './AsetFormModal';
 import UpdateKelayakanModal from './UpdateKelayakanModal';
-import { isAsetManagerUser, isFinancialViewerUser } from './asetPermissions';
+import { isAsetManagerUser, canVerifyAsetUser, isFinancialViewerUser } from './asetPermissions';
 
 export default function AsetDashboard() {
     const { user } = useAuth();
@@ -20,6 +20,7 @@ export default function AsetDashboard() {
     const [selectedAsetForUpdate, setSelectedAsetForUpdate] = useState(null);
 
     const isAsetAdmin = isAsetManagerUser(user);
+    const canVerifyAset = canVerifyAsetUser(user);
     const isFinancialViewer = isFinancialViewerUser(user);
 
     useEffect(() => {
@@ -112,7 +113,7 @@ export default function AsetDashboard() {
                         className="aset-btn-stripe secondary"
                         onClick={() => navigate(`/aset/daftar?status_verifikasi=${menungguVerifCount > 0 ? 'menunggu_verifikasi' : 'ditolak'}`)}
                     >
-                        {isAsetAdmin ? 'Tinjau Antrean Verifikasi' : 'Lihat Pengajuan Unit'}
+                        {canVerifyAset ? 'Tinjau Antrean Verifikasi' : 'Lihat Pengajuan Unit'}
                     </button>
                 </div>
             )}

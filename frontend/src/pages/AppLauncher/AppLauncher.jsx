@@ -129,7 +129,7 @@ export default function AppLauncher() {
     const canLaporanPC = Boolean(isManajerUp || user?.is_petty_cash_cashier || isKeuangan || user?.view_petty_cash || user?.is_superuser);
     const isDriverAccess = user?.is_driver || isDirekturUp;
     const hasSdmAccess = Boolean(user?.is_superuser || user?.is_sdm || isDirekturUp);
-    const canAset = Boolean(user?.is_superuser || user?.is_aset_admin || user?.akses_aset || user?.can_handle_aset_perbaikan || isManajerUp || user?.unit);
+    const canAset = Boolean(user?.is_superuser || user?.is_aset_admin || user?.is_aset_verifikator || user?.akses_aset || user?.can_handle_aset_perbaikan || isManajerUp || user?.unit);
     const isAsetAdmin = Boolean(user?.is_superuser || user?.is_aset_admin || isManajerUp || (user?.role === 'kepala_seksi' && user?.unit?.nama?.toLowerCase().includes('umum')));
 
     // Master App List with Glassmorphism Color Palettes & Pure Lucide Vector Icons

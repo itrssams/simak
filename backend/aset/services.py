@@ -1,9 +1,161 @@
 import calendar
+import re
 from datetime import date
 from decimal import Decimal, ROUND_HALF_UP
 from django.db import transaction
 from django.utils import timezone
 from .models import Aset, AsetKategori, AsetRiwayat
+
+
+PREFERRED_SHORT_JENIS_KODES = {
+    'Cardiotocograph/CTG': 'CTG',
+    'Continuous positive airway pressure (CPAP)': 'CPAP',
+    'ECG (Electrocardiograf)/EKG': 'ECG',
+    'Autoclave': 'AUTO',
+    'Centrifuge': 'CENT',
+    'Defibrilator': 'DEFI',
+    'Dental unit': 'DNTL',
+    'Electrocauter': 'ELCT',
+    'Fetal Doppler': 'DOPL',
+    'Hematology Analyzer': 'HEMA',
+    'Incubator': 'INCU',
+    'Infrared lamp': 'IRLP',
+    'Infusion pump': 'INFP',
+    'Infusion set': 'INFS',
+    'Laparoscopy': 'LAPA',
+    'Laryngoscope': 'LARY',
+    'Microscope': 'MICR',
+    'Microscope (Mikroskop)': 'MIKR',
+    'Microcentrifuge': 'MCEN',
+    'Microtome': 'MICT',
+    'Microbiological': 'MICB',
+    'Nebulizer': 'NEBU',
+    'Opthalmoscope': 'OPTH',
+    'Partus Set': 'PART',
+    'Pen Light': 'PENL',
+    'pH Meter': 'PHMT',
+    'Pulse Oximeter (Pulse Oximetri) / SPO2 Monitor': 'OXIM',
+    'Sphygmomanometer': 'TENS',
+    'Tensimeter/Sphygmomanometer': 'TENS',
+    'Stethoscope (Stetoskop)': 'STET',
+    'Syringe Pump': 'SYRP',
+    'Thermometer (Termometer)': 'TERM',
+    'Vacuum/Suction Pump': 'SUCT',
+    'Ventilator': 'VENT',
+    'Kursi Roda': 'RODA',
+    'Patient Bed': 'BED',
+    'Ambulans': 'AMB',
+    'Mobil': 'MBL',
+    'Sepeda Motor': 'MTR',
+    'Genset': 'GEN',
+    'Exhaust Fan': 'EXH',
+    'Kipas Angin': 'KIPS',
+    'Printer Dokumen': 'PRND',
+    'Printer Dot Matrix': 'PRDM',
+    'Printer Label/Barcode': 'PRNL',
+    'Laptop': 'LAP',
+    'Mini PC': 'MIPC',
+    'Monitor': 'MON',
+    'Scanner': 'SCAN',
+    'Speaker': 'SPKR',
+    'Tablet': 'TAB',
+    'Keyboard': 'KEYB',
+    'Handphone/Smartphone': 'HP',
+    'Lahan': 'LHN',
+    'Kotak P3K': 'KTPK',
+    'Jas Dokter': 'JASD',
+    'Selimut Pasien': 'SELP',
+    'Sofa/Sofabed': 'SOFA',
+    'Endodontic Set': 'END',
+    'Endodonty set': 'ENDS',
+    'tissue processing': 'TISP',
+    'Tissue processing': 'TISU',
+}
+
+
+def sanitize_jenis_kode(raw_kode, max_len=4):
+    """Membersihkan kode singkatan jenis menjadi maksimal 4 karakter huruf/angka kapital."""
+    cleaned = re.sub(r'[^A-Z0-9]', '', str(raw_kode or '').upper())
+    return cleaned[:max_len] if max_len else cleaned
+
+
+def suggest_short_jenis_kode(nama, used_codes=None, current_kode='', known_map=None):
+    """
+    Menghasilkan singkatan kode unik maksimal 4 huruf dari nama jenis barang.
+    """
+    used = {str(c).upper() for c in (used_codes or set()) if c}
+
+    if known_map and nama in known_map:
+        known_code = known_map[nama][0] if isinstance(known_map[nama], tuple) else known_map[nama]
+        known_clean = sanitize_jenis_kode(known_code, max_len=4)
+        if known_clean and known_clean not in used:
+            return known_clean
+
+    if nama in PREFERRED_SHORT_JENIS_KODES:
+        pref = sanitize_jenis_kode(PREFERRED_SHORT_JENIS_KODES[nama], max_len=4)
+        if pref and pref not in used:
+            return pref
+
+    base = re.sub(r'\([^)]*\)', '', nama or '').strip() or (nama or '')
+    words = re.findall(r'[A-Za-z]+', base.upper())
+    cur_alpha = re.sub(r'[^A-Z]', '', (current_kode or '').upper())
+
+    candidates = []
+    if words:
+        if len(words) == 1:
+            w = words[0]
+            candidates.extend([w[:4], w[:3]])
+            if len(w) >= 5:
+                candidates.extend([w[:2] + w[3:5], w[0] + w[2:5], w[:3] + w[-1]])
+        elif len(words) == 2:
+            w1, w2 = words[0], words[1]
+            candidates.extend([
+                (w1[:2] + w2[:2])[:4],
+                (w1[:3] + w2[:1])[:4],
+                (w1[:1] + w2[:3])[:4],
+                (w1[:1] + w2[:2])[:4],
+            ])
+        else:
+            candidates.extend([
+                ''.join(w[0] for w in words[:4])[:4],
+                ''.join(w[0] for w in words[:3])[:4],
+                (words[0][:2] + words[1][0] + words[2][0])[:4],
+                (words[0][0] + words[1][:2] + words[2][0])[:4],
+            ])
+
+    if cur_alpha:
+        candidates.append(cur_alpha[:4])
+        if len(cur_alpha) >= 4:
+            candidates.extend([cur_alpha[:3] + cur_alpha[-1], cur_alpha[0] + cur_alpha[-3:]])
+
+    letters = ''.join(words) if words else (cur_alpha or 'ITEM')
+    consonants = ''.join(ch for ch in letters if ch not in 'AEIOU')
+    if len(consonants) >= 4:
+        candidates.append(consonants[:4])
+    if len(letters) >= 4:
+        for i in range(1, len(letters) - 2):
+            candidates.append(letters[0] + letters[i:i + 3])
+
+    prefix3 = (letters[:3] if len(letters) >= 3 else (letters + 'XXX')[:3])
+    for ch in 'ABCDEFGHIJKLMNOPQRSTUVWXYZ':
+        candidates.append(prefix3 + ch)
+
+    prefix2 = (letters[:2] if len(letters) >= 2 else (letters + 'XX')[:2])
+    for c1 in 'ABCDEFGHIJKLMNOPQRSTUVWXYZ':
+        for c2 in 'ABCDEFGHIJKLMNOPQRSTUVWXYZ':
+            candidates.append(prefix2 + c1 + c2)
+
+    for cand in candidates:
+        cand = cand[:4]
+        if cand and cand.isalpha() and cand not in used:
+            return cand
+
+    # Ultimate fallback jika seluruh variasi huruf prefix habis
+    for ch in 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789':
+        cand = (prefix3 + ch)[:4]
+        if cand not in used:
+            return cand
+    return 'ITEM'[:4]
 
 
 def add_months(source_date, months):
@@ -42,6 +194,7 @@ def hitung_penyusutan_aset(aset, target_date=None):
     harga = Decimal(str(aset.harga_perolehan or 0))
     masa_bulan = int(aset.masa_manfaat_bulan or 0)
     tgl_perolehan = aset.bulan_perolehan
+    is_non_depreciable = bool(aset.kelompok and not aset.kelompok.disusutkan)
 
     # Jika data belum lengkap atau kelompok tidak disusutkan
     if (
@@ -49,17 +202,17 @@ def hitung_penyusutan_aset(aset, target_date=None):
         harga <= 0 or
         masa_bulan <= 0 or
         tgl_perolehan is None or
-        (aset.kelompok and not aset.kelompok.disusutkan)
+        is_non_depreciable
     ):
         return {
             'is_calculable': False,
-            'alasan': 'Data belum lengkap atau aset tidak disusutkan',
+            'alasan': f'Tidak disusutkan ({aset.kelompok.nama})' if is_non_depreciable else 'Data belum lengkap atau aset tidak disusutkan',
             'harga_perolehan': float(harga),
-            'masa_manfaat_bulan': masa_bulan,
-            'masa_manfaat_tahun': round(masa_bulan / 12, 1) if masa_bulan else 0,
+            'masa_manfaat_bulan': 0 if is_non_depreciable else masa_bulan,
+            'masa_manfaat_tahun': 0 if is_non_depreciable else (round(masa_bulan / 12, 1) if masa_bulan else 0),
             'beban_bulanan': 0.0,
             'bulan_terpakai': 0,
-            'sisa_bulan': masa_bulan,
+            'sisa_bulan': 0 if is_non_depreciable else masa_bulan,
             'akumulasi_penyusutan': 0.0,
             'nilai_buku': float(harga),
             'persen_terdepresiasi': 0.0,
@@ -122,17 +275,22 @@ def generate_jadwal_penyusutan(aset):
     harga = Decimal(str(aset.harga_perolehan or 0))
     masa_bulan = int(aset.masa_manfaat_bulan or 0)
     tgl_perolehan = aset.bulan_perolehan
+    is_non_depreciable = bool(aset.kelompok and not aset.kelompok.disusutkan)
 
     if (
         aset.status_data == 'belum_lengkap' or
         harga <= 0 or
         masa_bulan <= 0 or
         tgl_perolehan is None or
-        (aset.kelompok and not aset.kelompok.disusutkan)
+        is_non_depreciable
     ):
         return {
             'is_calculable': False,
-            'alasan': 'Data perolehan belum lengkap untuk membuat jadwal penyusutan.',
+            'alasan': (
+                f'Aset termasuk kelompok tidak disusutkan ({aset.kelompok.nama}). Tidak ada jadwal penyusutan.'
+                if is_non_depreciable
+                else 'Data perolehan belum lengkap untuk membuat jadwal penyusutan.'
+            ),
             'jadwal_tahunan': [],
             'jadwal_bulanan': [],
         }
@@ -413,7 +571,7 @@ logger = logging.getLogger(__name__)
 LOCAL_HOSPITAL_DICTIONARY = [
     {
         'nama': 'Termometer Digital',
-        'kode': 'TERMO',
+        'kode': 'TERM',
         'kategori_kode': 'AM',
         'kelompok_kode': 'K1',
         'penjelasan': 'Alat ukur suhu tubuh digital, masa manfaat 4 tahun (Kelompok 1)',
@@ -421,7 +579,7 @@ LOCAL_HOSPITAL_DICTIONARY = [
     },
     {
         'nama': 'Termometer Inframerah (Thermal Gun)',
-        'kode': 'TERMO',
+        'kode': 'TERM',
         'kategori_kode': 'AM',
         'kelompok_kode': 'K1',
         'penjelasan': 'Alat ukur suhu non-kontak inframerah, masa manfaat 4 tahun (Kelompok 1)',
@@ -429,7 +587,7 @@ LOCAL_HOSPITAL_DICTIONARY = [
     },
     {
         'nama': 'Tensimeter Digital (Sphygmomanometer)',
-        'kode': 'TENSI',
+        'kode': 'TENS',
         'kategori_kode': 'AM',
         'kelompok_kode': 'K2',
         'penjelasan': 'Alat pemantau tekanan darah digital otomatis, masa manfaat 8 tahun (Kelompok 2)',
@@ -437,7 +595,7 @@ LOCAL_HOSPITAL_DICTIONARY = [
     },
     {
         'nama': 'Tensimeter Aneroid (Jarum Manual)',
-        'kode': 'TENSI',
+        'kode': 'TENS',
         'kategori_kode': 'AM',
         'kelompok_kode': 'K2',
         'penjelasan': 'Tensimeter jarum jam manual dengan manset, masa manfaat 8 tahun (Kelompok 2)',
@@ -445,7 +603,7 @@ LOCAL_HOSPITAL_DICTIONARY = [
     },
     {
         'nama': 'Patient Monitor Vital Sign',
-        'kode': 'MONIT',
+        'kode': 'MON',
         'kategori_kode': 'AM',
         'kelompok_kode': 'K2',
         'penjelasan': 'Monitor tanda vital multi-parameter ICU/IGD, masa manfaat 8 tahun (Kelompok 2)',
@@ -477,7 +635,7 @@ LOCAL_HOSPITAL_DICTIONARY = [
     },
     {
         'nama': 'Infusion Pump',
-        'kode': 'INFUS',
+        'kode': 'INFP',
         'kategori_kode': 'AM',
         'kelompok_kode': 'K2',
         'penjelasan': 'Pengatur laju tetesan infus elektronik presisi, masa manfaat 8 tahun (Kelompok 2)',
@@ -485,7 +643,7 @@ LOCAL_HOSPITAL_DICTIONARY = [
     },
     {
         'nama': 'Syringe Pump',
-        'kode': 'SYRINGE',
+        'kode': 'SYRP',
         'kategori_kode': 'AM',
         'kelompok_kode': 'K2',
         'penjelasan': 'Pompa spuit pendorong obat cair injeksi mikro, masa manfaat 8 tahun (Kelompok 2)',
@@ -501,7 +659,7 @@ LOCAL_HOSPITAL_DICTIONARY = [
     },
     {
         'nama': 'Defibrillator / AED',
-        'kode': 'DEFIB',
+        'kode': 'DEFI',
         'kategori_kode': 'AM',
         'kelompok_kode': 'K2',
         'penjelasan': 'Alat kejut jantung darurat henti jantung, masa manfaat 8 tahun (Kelompok 2)',
@@ -533,7 +691,7 @@ LOCAL_HOSPITAL_DICTIONARY = [
     },
     {
         'nama': 'Centrifuge Laboratorium',
-        'kode': 'CENTRI',
+        'kode': 'CENT',
         'kategori_kode': 'AM',
         'kelompok_kode': 'K2',
         'penjelasan': 'Alat pemusing pemisah serum darah laboratorium, masa manfaat 8 tahun (Kelompok 2)',
@@ -541,7 +699,7 @@ LOCAL_HOSPITAL_DICTIONARY = [
     },
     {
         'nama': 'Mikroskop Laboratorium Binokuler',
-        'kode': 'MIKRO',
+        'kode': 'MIKR',
         'kategori_kode': 'AM',
         'kelompok_kode': 'K2',
         'penjelasan': 'Mikroskop optik penelitian spesimen lab, masa manfaat 8 tahun (Kelompok 2)',
@@ -573,7 +731,7 @@ LOCAL_HOSPITAL_DICTIONARY = [
     },
     {
         'nama': 'Kulkas Vaksin & Reagen Medis',
-        'kode': 'KLK-MED',
+        'kode': 'KLKM',
         'kategori_kode': 'PE',
         'kelompok_kode': 'K2',
         'penjelasan': 'Lemari pendingin suhu terkontrol untuk vaksin dan obat, masa manfaat 8 tahun (Kelompok 2)',
@@ -605,7 +763,7 @@ LOCAL_HOSPITAL_DICTIONARY = [
     },
     {
         'nama': 'Printer Laser / Multifungsi',
-        'kode': 'PRINT',
+        'kode': 'PRND',
         'kategori_kode': 'IT',
         'kelompok_kode': 'K1',
         'penjelasan': 'Printer cetak berkas RM dan tagihan kasir, masa manfaat 4 tahun (Kelompok 1)',
@@ -631,6 +789,49 @@ LOCAL_HOSPITAL_DICTIONARY = [
 
 AI_SUGGESTION_CACHE = {}
 
+KELOMPOK_CODE_ALIASES = {
+    'K1': 'KEL1',
+    'K2': 'KEL2',
+    'K3': 'KEL3',
+    'K4': 'KEL4',
+    'BG': 'BANG_P',
+    'NON': 'TANAH',
+}
+
+
+def _normalize_ai_kelompok_kode(raw_kode, kategori_kode=''):
+    code = str(raw_kode or '').strip().upper()
+    if code in KELOMPOK_CODE_ALIASES:
+        return KELOMPOK_CODE_ALIASES[code]
+    if not code and str(kategori_kode or '').strip().upper() == 'LVA':
+        return 'LVA'
+    return code
+
+
+def _extract_json_array_from_text(text_content):
+    raw = str(text_content or '').strip()
+    if not raw:
+        return None
+    # Strip markdown code fences if present (e.g. from grounded responses)
+    fence_match = re.search(r'```(?:json)?\s*([\s\S]*?)```', raw, re.IGNORECASE)
+    if fence_match:
+        raw = fence_match.group(1).strip()
+    try:
+        parsed = json.loads(raw)
+        if isinstance(parsed, list):
+            return parsed
+    except Exception:
+        pass
+    arr_match = re.search(r'\[[\s\S]*\]', raw)
+    if arr_match:
+        try:
+            parsed = json.loads(arr_match.group(0))
+            if isinstance(parsed, list):
+                return parsed
+        except Exception:
+            pass
+    return None
+
 
 def search_local_dictionary(q):
     q_low = q.lower()
@@ -644,11 +845,12 @@ def search_local_dictionary(q):
             Q(nama__icontains=q_low) | Q(kode__icontains=q_low)
         )[:4]
         for db_item in db_items:
+            fallback_kelompok = 'LVA' if (db_item.kategori and db_item.kategori.kode == 'LVA') else 'KEL1'
             matches.append({
                 'nama': db_item.nama,
                 'kode': db_item.kode,
                 'kategori_kode': db_item.kategori.kode if db_item.kategori else 'PL',
-                'kelompok_kode': db_item.kelompok_default.kode if db_item.kelompok_default else 'KEL1',
+                'kelompok_kode': db_item.kelompok_default.kode if db_item.kelompok_default else fallback_kelompok,
                 'penjelasan': f"Master Data Resmi RS Siaga ({db_item.kategori.nama if db_item.kategori else 'Umum'})"
             })
     except Exception as e:
@@ -656,14 +858,18 @@ def search_local_dictionary(q):
 
     # 2. Tambah dari kamus sinonim jika belum ada
     for item in LOCAL_HOSPITAL_DICTIONARY:
-        if any(m['kode'] == item['kode'] for m in matches):
+        normalized_item = {
+            **item,
+            'kelompok_kode': _normalize_ai_kelompok_kode(item.get('kelompok_kode'), item.get('kategori_kode')),
+        }
+        if any(m['kode'] == normalized_item['kode'] for m in matches):
             continue
-        if q_low in item['nama'].lower():
-            matches.append(item)
+        if q_low in normalized_item['nama'].lower():
+            matches.append(normalized_item)
             continue
-        for kw in item.get('keywords', []):
+        for kw in normalized_item.get('keywords', []):
             if q_low in kw or kw in q_low:
-                matches.append(item)
+                matches.append(normalized_item)
                 break
     return matches[:4]
 
@@ -671,7 +877,8 @@ def search_local_dictionary(q):
 def get_ai_asset_suggestions(query):
     """
     Rekomendasi nama baku alkes, kode prefix, kategori, dan kelas aset PMK 72
-    menggunakan Google Gemini AI dengan fallback otomatis ke kamus lokal.
+    menggunakan Google Gemini AI (didukung Google Search grounding) dengan fallback
+    otomatis ke kamus lokal bila API Key tidak terpasang atau jaringan gagal.
     """
     q_clean = query.strip()
     if not q_clean or len(q_clean) < 2:
@@ -683,66 +890,107 @@ def get_ai_asset_suggestions(query):
 
     api_key = getattr(settings, 'GEMINI_API_KEY', '') or os.getenv('GEMINI_API_KEY', '')
 
-    # 1. Coba Gemini API jika API Key terpasang
+    # 1. Coba Gemini API (pertama dengan Google Search internet grounding, lalu fallback JSON mode)
     if api_key:
-        candidate_models = ['gemini-2.5-flash-lite', 'gemini-flash-lite-latest', 'gemini-3.5-flash', 'gemini-3.8-flash', 'gemini-flash-latest']
-        for model_name in candidate_models:
-            try:
-                url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={api_key}"
-                prompt = f"""Anda adalah asisten inventaris RS Siaga Al Munawwarah Samarinda.
-Tugas Anda menstandarisasi nama jenis barang/alkes, membetulkan typo/istilah awam, serta memetakan ke kategori dan kelas aset PMK 72/2023.
+        candidate_models = ['gemini-2.5-flash-lite', 'gemini-flash-lite-latest', 'gemini-flash-latest']
+        prompt = f"""Anda adalah asisten inventaris RS Siaga Al Munawwarah Samarinda.
+Tugas Anda menstandarisasi nama jenis barang/alkes, membetulkan typo/istilah awam, serta memetakan ke kategori dan kelas aset PMK 72/2023. Gunakan pencarian web bila menemui tipe alat medis atau perangkat spesifik yang kurang umum.
 
-Kategori Aset RS:
+Kategori Aset RS (gunakan kode persis ini):
 - AM: Alkes Medis
 - PE: Peralatan Elektronik
-- IT: Komputer & Jaringan
-- FU: Furniture & Mebel
-- KD: Kendaraan
-- PP: Penunjang Pelayanan
-- PL: Peralatan Lainnya
+- IT: Teknologi Informasi (IT)
+- FM: Furnitur Medis
+- FU: Furnitur Umum
+- KD: Kendaraan & Armada
+- PP: Peralatan Penunjang Medis
+- TB: Tanah & Bangunan
+- PL: Perlengkapan
+- LVA: Low Value Aset (Aset bernilai rendah di bawah batas kapitalisasi, tidak disusutkan)
 
-Kelas Aset PMK 72/2023:
-- K1: Kelompok 1 (4 Tahun / 25%)
-- K2: Kelompok 2 (8 Tahun / 12.5%)
-- K3: Kelompok 3 (16 Tahun / 6.25%)
-- K4: Kelompok 4 (20 Tahun / 5%)
-- NON: Tidak Disusutkan
+Kelas Aset PMK 72/2023 (gunakan kode persis ini):
+- KEL1: Kelompok 1 Bukan Bangunan (4 Tahun / 25%)
+- KEL2: Kelompok 2 Bukan Bangunan (8 Tahun / 12.5%)
+- KEL3: Kelompok 3 Bukan Bangunan (16 Tahun / 6.25%)
+- KEL4: Kelompok 4 Bukan Bangunan (20 Tahun / 5%)
+- BANG_P: Bangunan Permanen (20 Tahun / 5%)
+- BANG_TP: Bangunan Tidak Permanen (10 Tahun / 10%)
+- LVA: Low Value Aset (Tidak Disusutkan / 0%)
+- TANAH: Tanah (Tidak Disusutkan / 0%)
 
 Input staf: "{q_clean}"
 
-Kembalikan HANYA JSON array (maks 3 item):
+Aturan field "kode": WAJIB singkatan huruf kapital tanpa spasi/simbol, maksimal 4 huruf (contoh: AC, BED, USG, TERM, TENS).
+
+Kembalikan HANYA JSON array valid (maks 3 item, tanpa markdown atau teks lain):
 [
   {{
     "nama": "Nama Baku Bebas Typo",
-    "kode": "PREFIX3_4HURUF",
+    "kode": "KODE",
     "kategori_kode": "AM",
-    "kelompok_kode": "K2",
+    "kelompok_kode": "KEL2",
     "penjelasan": "Alasan singkat"
   }}
 ]"""
-                payload = {
-                    "contents": [{"parts": [{"text": prompt}]}],
-                    "generationConfig": {
-                        "temperature": 0.2,
-                        "responseMimeType": "application/json"
+
+        request_modes = [
+            {
+                'tools': [{'google_search': {}}],
+                'generationConfig': {'temperature': 0.2},
+            },
+            {
+                'generationConfig': {
+                    'temperature': 0.2,
+                    'responseMimeType': 'application/json',
+                },
+            },
+        ]
+
+        for model_name in candidate_models:
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={api_key}"
+            for mode_cfg in request_modes:
+                try:
+                    payload = {
+                        'contents': [{'parts': [{'text': prompt}]}],
+                        **mode_cfg,
                     }
-                }
-                resp = requests.post(url, json=payload, timeout=6)
-                if resp.status_code == 200:
-                    resp_json = resp.json()
-                    text_content = resp_json['candidates'][0]['content']['parts'][0]['text']
-                    parsed = json.loads(text_content)
-                    if isinstance(parsed, list) and len(parsed) > 0:
-                        res_obj = {'source': 'gemini_ai', 'results': parsed}
-                        AI_SUGGESTION_CACHE[cache_key] = res_obj
-                        return res_obj
-                else:
-                    logger.warning(f"Gemini model {model_name} returned {resp.status_code}")
-            except Exception as e:
-                logger.warning(f"Gemini API request failed for {model_name}: {e}")
+                    resp = requests.post(url, json=payload, timeout=10)
+                    if resp.status_code == 200:
+                        resp_json = resp.json()
+                        cand = (resp_json.get('candidates') or [{}])[0]
+                        parts = (cand.get('content') or {}).get('parts') or []
+                        text_content = '\n'.join(p.get('text', '') for p in parts if isinstance(p, dict))
+                        parsed = _extract_json_array_from_text(text_content)
+                        if isinstance(parsed, list) and len(parsed) > 0:
+                            cleaned_rows = []
+                            for row in parsed:
+                                if not isinstance(row, dict):
+                                    continue
+                                row['kode'] = sanitize_jenis_kode(row.get('kode'), max_len=4)
+                                row['kategori_kode'] = str(row.get('kategori_kode') or 'PL').strip().upper()
+                                row['kelompok_kode'] = _normalize_ai_kelompok_kode(
+                                    row.get('kelompok_kode'),
+                                    row['kategori_kode'],
+                                )
+                                cleaned_rows.append(row)
+                            if cleaned_rows:
+                                used_search = bool((cand.get('groundingMetadata') or {}).get('webSearchQueries'))
+                                res_obj = {
+                                    'source': 'gemini_ai',
+                                    'web_grounded': used_search,
+                                    'results': cleaned_rows,
+                                }
+                                AI_SUGGESTION_CACHE[cache_key] = res_obj
+                                return res_obj
+                    else:
+                        logger.warning(f"Gemini model {model_name} returned {resp.status_code}")
+                        if resp.status_code == 404:
+                            break
+                except Exception as e:
+                    logger.warning(f"Gemini API request failed for {model_name}: {e}")
 
     # 2. Fallback cerdas: Kamus Standar Alkes RS Internal
     local_results = search_local_dictionary(q_clean)
-    res_obj = {'source': 'local_dictionary', 'results': local_results}
+    res_obj = {'source': 'local_dictionary', 'web_grounded': False, 'results': local_results}
     AI_SUGGESTION_CACHE[cache_key] = res_obj
     return res_obj

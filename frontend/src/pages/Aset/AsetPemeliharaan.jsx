@@ -17,6 +17,7 @@ import { useToast } from '../../context/ToastContext';
 import { SimplePagination } from '../../utils/pagination';
 import SearchableSelect from '../../components/SearchableSelect';
 import DateField from '../../components/DateField';
+import AsetMultiSelect from './AsetMultiSelect';
 import useBodyScrollLock from './useBodyScrollLock';
 import {
     isAsetManagerUser,
@@ -64,12 +65,15 @@ export default function AsetPemeliharaan() {
     const [summary, setSummary] = useState(null);
     const [units, setUnits] = useState([]);
     const [asetList, setAsetList] = useState([]);
+    const [teknisiOptions, setTeknisiOptions] = useState([]);
+    const [teknisiModeForm, setTeknisiModeForm] = useState('select');
+    const [teknisiModeFinish, setTeknisiModeFinish] = useState('select');
     const [loading, setLoading] = useState(true);
 
     // Filter & Pagination
     const [search, setSearch] = useState(queryParams.get('q') || '');
     const [filterJenis, setFilterJenis] = useState('');
-    const [filterStatus, setFilterStatus] = useState('');
+    const [filterStatus, setFilterStatus] = useState([]);
     const [filterJatuhTempo, setFilterJatuhTempo] = useState(queryParams.get('jatuh_tempo') || '');
     const [filterUnit, setFilterUnit] = useState('');
     const [page, setPage] = useState(1);
@@ -124,14 +128,16 @@ export default function AsetPemeliharaan() {
 
     const loadMasterOptions = async () => {
         try {
-            const [uRes, aRes, sumRes] = await Promise.all([
+            const [uRes, aRes, sumRes, tekRes] = await Promise.all([
                 api.get('/users/units/'),
                 api.get('/aset/aset/', { params: { status_verifikasi: 'terverifikasi' } }),
                 api.get('/aset/pemeliharaan/ringkasan/'),
+                api.get('/aset/perbaikan/teknisi_options/'),
             ]);
             setUnits(uRes.data.results || uRes.data || []);
             setAsetList(aRes.data.results || aRes.data || []);
             setSummary(sumRes.data);
+            setTeknisiOptions(Array.isArray(tekRes.data) ? tekRes.data : (tekRes.data?.results || []));
         } catch (err) {
             console.error('Failed to load master options for pemeliharaan', err);
         }
@@ -152,7 +158,7 @@ export default function AsetPemeliharaan() {
             const params = { page, page_size: pageSize };
             if (search.trim()) params.q = search.trim();
             if (filterJenis) params.jenis_kegiatan = filterJenis;
-            if (filterStatus) params.status = filterStatus;
+            if (filterStatus.length > 0) params.status = filterStatus.join(',');
             if (filterJatuhTempo) params.jatuh_tempo = filterJatuhTempo;
             if (filterUnit) params.unit_id = filterUnit;
 
@@ -180,8 +186,24 @@ export default function AsetPemeliharaan() {
         }));
     }, [asetList]);
 
+    const teknisiDropdownOptions = useMemo(() => [
+        ...teknisiOptions,
+        {
+            value: '__MANUAL__',
+            label: 'Vendor / Lembaga Eksternal (Ketik Manual)',
+            subtext: 'Ketik manual jika dilaksanakan BPFK atau vendor pihak ketiga',
+            isSpecial: true,
+        },
+    ], [teknisiOptions]);
+
+    const isKnownTeknisiName = (val) => {
+        const clean = (val || '').trim().toLowerCase();
+        return !clean || teknisiOptions.some(opt => opt.value.toLowerCase() === clean);
+    };
+
     const openCreateModal = (presetAsset = null, presetJenis = 'preventif') => {
         setEditItem(null);
+        setTeknisiModeForm('select');
         setFormData({
             aset: presetAsset ? String(presetAsset.id) : '',
             jenis_kegiatan: presetJenis,
@@ -199,6 +221,7 @@ export default function AsetPemeliharaan() {
 
     const openEditModal = (item) => {
         setEditItem(item);
+        setTeknisiModeForm(isKnownTeknisiName(item.pelaksana) ? 'select' : 'manual');
         setFormData({
             aset: String(item.aset),
             jenis_kegiatan: item.jenis_kegiatan,
@@ -251,6 +274,7 @@ export default function AsetPemeliharaan() {
 
     const openFinishModal = (item) => {
         setFinishTarget(item);
+        setTeknisiModeFinish(isKnownTeknisiName(item.pelaksana) ? 'select' : 'manual');
         setFinishForm({
             tanggal_pelaksanaan: new Date().toISOString().slice(0, 10),
             hasil: 'laik',
@@ -438,16 +462,14 @@ export default function AsetPemeliharaan() {
                         <option key={o.value} value={o.value}>{o.label}</option>
                     ))}
                 </select>
-                <select
-                    className="aset-select"
-                    value={filterStatus}
-                    onChange={e => { setFilterStatus(e.target.value); setPage(1); }}
-                >
-                    <option value="">Semua Status</option>
-                    {STATUS_OPTIONS.map(o => (
-                        <option key={o.value} value={o.value}>{o.label}</option>
-                    ))}
-                </select>
+                <AsetMultiSelect
+                    options={STATUS_OPTIONS}
+                    selected={filterStatus}
+                    onChange={(next) => { setFilterStatus(next); setPage(1); }}
+                    placeholder="Semua Status"
+                    title="Filter Status (Multi-pilih)"
+                    countLabel="Status Dipilih"
+                />
                 <select
                     className="aset-select"
                     value={filterJatuhTempo}
@@ -665,13 +687,35 @@ export default function AsetPemeliharaan() {
                                     </div>
                                     <div className="aset-form-group">
                                         <label className="aset-form-label">Pelaksana / Vendor</label>
-                                        <input
-                                            type="text"
-                                            className="aset-form-input"
-                                            placeholder="Teknisi IPSRS / BPFK / Vendor"
-                                            value={formData.pelaksana}
-                                            onChange={e => setFormData({ ...formData, pelaksana: e.target.value })}
+                                        <SearchableSelect
+                                            options={teknisiDropdownOptions}
+                                            value={teknisiModeForm === 'manual' ? '__MANUAL__' : formData.pelaksana}
+                                            onChange={(val) => {
+                                                if (val === '__MANUAL__') {
+                                                    setTeknisiModeForm('manual');
+                                                    setFormData(prev => ({ ...prev, pelaksana: '' }));
+                                                } else {
+                                                    setTeknisiModeForm('select');
+                                                    setFormData(prev => ({ ...prev, pelaksana: val || '' }));
+                                                }
+                                            }}
+                                            placeholder="-- Pilih Teknisi IPSRS / Elektromedis --"
+                                            searchPlaceholder="Cari nama teknisi IPSRS atau Elektromedis..."
+                                            countUnit="teknisi"
+                                            minDropdownWidth={320}
                                         />
+                                        {teknisiModeForm === 'manual' && (
+                                            <div style={{ marginTop: '8px' }}>
+                                                <input
+                                                    type="text"
+                                                    className="aset-form-input"
+                                                    placeholder="Ketik nama vendor / BPFK / lembaga eksternal..."
+                                                    value={formData.pelaksana}
+                                                    onChange={e => setFormData({ ...formData, pelaksana: e.target.value })}
+                                                    autoFocus
+                                                />
+                                            </div>
+                                        )}
                                     </div>
                                 </div>
                                 {editItem && (
@@ -772,12 +816,35 @@ export default function AsetPemeliharaan() {
                                 <div className="aset-form-grid-3">
                                     <div className="aset-form-group">
                                         <label className="aset-form-label">Pelaksana / Lembaga</label>
-                                        <input
-                                            type="text"
-                                            className="aset-form-input"
-                                            value={finishForm.pelaksana}
-                                            onChange={e => setFinishForm({ ...finishForm, pelaksana: e.target.value })}
+                                        <SearchableSelect
+                                            options={teknisiDropdownOptions}
+                                            value={teknisiModeFinish === 'manual' ? '__MANUAL__' : finishForm.pelaksana}
+                                            onChange={(val) => {
+                                                if (val === '__MANUAL__') {
+                                                    setTeknisiModeFinish('manual');
+                                                    setFinishForm(prev => ({ ...prev, pelaksana: '' }));
+                                                } else {
+                                                    setTeknisiModeFinish('select');
+                                                    setFinishForm(prev => ({ ...prev, pelaksana: val || '' }));
+                                                }
+                                            }}
+                                            placeholder="-- Pilih Teknisi IPSRS / Elektromedis --"
+                                            searchPlaceholder="Cari nama teknisi IPSRS atau Elektromedis..."
+                                            countUnit="teknisi"
+                                            minDropdownWidth={320}
                                         />
+                                        {teknisiModeFinish === 'manual' && (
+                                            <div style={{ marginTop: '8px' }}>
+                                                <input
+                                                    type="text"
+                                                    className="aset-form-input"
+                                                    placeholder="Ketik nama vendor / BPFK / lembaga..."
+                                                    value={finishForm.pelaksana}
+                                                    onChange={e => setFinishForm({ ...finishForm, pelaksana: e.target.value })}
+                                                    autoFocus
+                                                />
+                                            </div>
+                                        )}
                                     </div>
                                     <div className="aset-form-group">
                                         <label className="aset-form-label">Nomor Sertifikat / BA</label>

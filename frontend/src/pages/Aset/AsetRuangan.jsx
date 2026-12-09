@@ -3,18 +3,14 @@ import { createPortal } from 'react-dom';
 import { Plus, Edit2, Trash2, Search, X, Save } from 'lucide-react';
 import api from '../../api/axiosConfig';
 import { useToast } from '../../context/ToastContext';
-import { useAuth } from '../../context/AuthContext';
 import { SimplePagination } from '../../utils/pagination';
 import useBodyScrollLock from './useBodyScrollLock';
 import './Aset.css';
 
 export default function AsetRuangan() {
-    const { user } = useAuth();
     const toast = useToast();
 
     const [ruanganList, setRuanganList] = useState([]);
-    const [units, setUnits] = useState([]);
-    const [selectedUnit, setSelectedUnit] = useState('');
     const [search, setSearch] = useState('');
     const [loading, setLoading] = useState(true);
 
@@ -25,34 +21,23 @@ export default function AsetRuangan() {
     // Modal state
     const [isModalOpen, setIsModalOpen] = useState(false);
     const [editData, setEditData] = useState(null);
-    const [formData, setFormData] = useState({ nama: '', unit: '', lantai_gedung: '', keterangan: '' });
+    const [formData, setFormData] = useState({ nama: '', lantai_gedung: '', keterangan: '' });
     const [saving, setSaving] = useState(false);
 
     // Kunci scroll halaman belakang saat modal ruangan terbuka
     useBodyScrollLock(isModalOpen, () => setIsModalOpen(false));
 
     useEffect(() => {
-        loadUnits();
         loadRuangan();
-    }, [selectedUnit]);
-
-    const loadUnits = async () => {
-        try {
-            const res = await api.get('/users/units/');
-            setUnits(res.data.results || res.data || []);
-        } catch (err) {
-            console.error('Failed to load units', err);
-        }
-    };
+    }, []);
 
     const loadRuangan = async () => {
         setLoading(true);
         try {
-            const params = {};
-            if (selectedUnit) params.unit_id = selectedUnit;
-            const res = await api.get('/aset/ruangan/', { params });
+            const res = await api.get('/aset/ruangan/');
             setRuanganList(res.data.results || res.data || []);
         } catch (err) {
+            console.error('Failed to load rooms', err);
             toast.error('Gagal memuat master ruangan.');
         } finally {
             setLoading(false);
@@ -64,7 +49,6 @@ export default function AsetRuangan() {
             setEditData(item);
             setFormData({
                 nama: item.nama,
-                unit: item.unit,
                 lantai_gedung: item.lantai_gedung || '',
                 keterangan: item.keterangan || '',
             });
@@ -72,7 +56,6 @@ export default function AsetRuangan() {
             setEditData(null);
             setFormData({
                 nama: '',
-                unit: selectedUnit || (units[0]?.id || ''),
                 lantai_gedung: '',
                 keterangan: '',
             });
@@ -94,7 +77,9 @@ export default function AsetRuangan() {
             setIsModalOpen(false);
             loadRuangan();
         } catch (err) {
-            toast.error(err.response?.data?.detail || 'Gagal menyimpan ruangan.');
+            const errData = err.response?.data;
+            const msg = errData?.nama?.[0] || errData?.detail || 'Gagal menyimpan ruangan.';
+            toast.error(msg);
         } finally {
             setSaving(false);
         }
@@ -111,13 +96,14 @@ export default function AsetRuangan() {
             toast.success(`Ruangan "${item.nama}" berhasil dihapus.`);
             loadRuangan();
         } catch (err) {
+            console.error('Failed to delete room', err);
             toast.error('Gagal menghapus ruangan.');
         }
     };
 
     const filteredRooms = ruanganList.filter(r =>
         r.nama.toLowerCase().includes(search.toLowerCase()) ||
-        (r.unit_nama && r.unit_nama.toLowerCase().includes(search.toLowerCase()))
+        (r.lantai_gedung && r.lantai_gedung.toLowerCase().includes(search.toLowerCase()))
     );
 
     const paginatedRooms = filteredRooms.slice((page - 1) * pageSize, page * pageSize);
@@ -128,7 +114,7 @@ export default function AsetRuangan() {
                 <div className="aset-title-area">
                     <h1>Master Ruangan &amp; Lokasi Aset</h1>
                     <p className="aset-subtitle">
-                        Daftar ruangan fisik terstruktur berdasarkan Unit Penanggung Jawab &bull; {filteredRooms.length} ruangan
+                        Daftar seluruh ruangan / lokasi fisik rumah sakit (lintas unit) &bull; {filteredRooms.length} ruangan
                     </p>
                 </div>
                 <div className="aset-actions">
@@ -145,21 +131,11 @@ export default function AsetRuangan() {
                     <input
                         type="text"
                         className="aset-search-input"
-                        placeholder="Cari nama ruangan..."
+                        placeholder="Cari nama ruangan / lantai..."
                         value={search}
                         onChange={e => { setSearch(e.target.value); setPage(1); }}
                     />
                 </div>
-                <select
-                    className="aset-select"
-                    value={selectedUnit}
-                    onChange={e => { setSelectedUnit(e.target.value); setPage(1); }}
-                >
-                    <option value="">Semua Unit</option>
-                    {units.map(u => (
-                        <option key={u.id} value={u.id}>{u.nama}</option>
-                    ))}
-                </select>
             </div>
 
             {/* Table */}
@@ -169,7 +145,6 @@ export default function AsetRuangan() {
                         <tr>
                             <th style={{ width: '40px' }}>No</th>
                             <th>Nama Ruangan</th>
-                            <th>Unit Penanggung Jawab</th>
                             <th>Lantai / Gedung</th>
                             <th>Jumlah Aset</th>
                             <th className="aset-col-aksi">Aksi</th>
@@ -178,13 +153,13 @@ export default function AsetRuangan() {
                     <tbody>
                         {loading ? (
                             <tr>
-                                <td colSpan={6} style={{ textAlign: 'center', padding: '30px' }} className="aset-cell-muted">
+                                <td colSpan={5} style={{ textAlign: 'center', padding: '30px' }} className="aset-cell-muted">
                                     Memuat ruangan...
                                 </td>
                             </tr>
                         ) : filteredRooms.length === 0 ? (
                             <tr>
-                                <td colSpan={6} style={{ textAlign: 'center', padding: '30px' }} className="aset-cell-muted">
+                                <td colSpan={5} style={{ textAlign: 'center', padding: '30px' }} className="aset-cell-muted">
                                     Tidak ada ruangan terdaftar.
                                 </td>
                             </tr>
@@ -195,7 +170,6 @@ export default function AsetRuangan() {
                                         {(page - 1) * pageSize + idx + 1}
                                     </td>
                                     <td className="aset-cell-title">{item.nama}</td>
-                                    <td>{item.unit_nama || '—'}</td>
                                     <td className="aset-cell-muted">{item.lantai_gedung || '—'}</td>
                                     <td>
                                         <span className="aset-num-cell" style={{ fontWeight: item.aset_count > 0 ? 600 : 400 }}>
@@ -268,20 +242,6 @@ export default function AsetRuangan() {
                                         onChange={e => setFormData({ ...formData, nama: e.target.value })}
                                         required
                                     />
-                                </div>
-                                <div className="aset-form-group">
-                                    <label className="aset-form-label">Unit Penanggung Jawab *</label>
-                                    <select
-                                        className="aset-form-select"
-                                        value={formData.unit}
-                                        onChange={e => setFormData({ ...formData, unit: e.target.value })}
-                                        required
-                                    >
-                                        <option value="">-- Pilih Unit --</option>
-                                        {units.map(u => (
-                                             <option key={u.id} value={u.id}>{u.nama}</option>
-                                        ))}
-                                    </select>
                                 </div>
                                 <div className="aset-form-group">
                                     <label className="aset-form-label">Lantai / Gedung (opsional)</label>

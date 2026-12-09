@@ -19,6 +19,7 @@ import { useToast } from '../../context/ToastContext';
 import { SimplePagination } from '../../utils/pagination';
 import SearchableSelect from '../../components/SearchableSelect';
 import DateField from '../../components/DateField';
+import AsetMultiSelect from './AsetMultiSelect';
 import useBodyScrollLock from './useBodyScrollLock';
 import {
     isAsetManagerUser,
@@ -234,7 +235,7 @@ export default function AsetPenghapusan() {
 
     // Filters
     const [q, setQ] = useState('');
-    const [filterStatus, setFilterStatus] = useState('');
+    const [filterStatus, setFilterStatus] = useState([]);
     const [filterAlasan, setFilterAlasan] = useState('');
     const [filterMetode, setFilterMetode] = useState('');
     const [filterUnit, setFilterUnit] = useState('');
@@ -337,7 +338,7 @@ export default function AsetPenghapusan() {
         try {
             const params = { page, page_size: pageSize };
             if (q.trim()) params.q = q.trim();
-            if (filterStatus) params.status = filterStatus;
+            if (filterStatus.length > 0) params.status = filterStatus.join(',');
             if (filterAlasan) params.alasan = filterAlasan;
             if (filterMetode) params.metode = filterMetode;
             if (filterUnit) params.unit = filterUnit;
@@ -588,10 +589,14 @@ export default function AsetPenghapusan() {
                         onChange={e => { setQ(e.target.value); setPage(1); }}
                     />
                 </div>
-                <select className="aset-select" value={filterStatus} onChange={e => { setFilterStatus(e.target.value); setPage(1); }}>
-                    <option value="">Semua Status</option>
-                    {STATUS_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
-                </select>
+                <AsetMultiSelect
+                    options={STATUS_OPTIONS}
+                    selected={filterStatus}
+                    onChange={(next) => { setFilterStatus(next); setPage(1); }}
+                    placeholder="Semua Status"
+                    title="Filter Status (Multi-pilih)"
+                    countLabel="Status Dipilih"
+                />
                 <select className="aset-select" value={filterAlasan} onChange={e => { setFilterAlasan(e.target.value); setPage(1); }}>
                     <option value="">Semua Alasan</option>
                     {ALASAN_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}

@@ -7,43 +7,43 @@ import { SimplePagination } from '../../utils/pagination';
 import useBodyScrollLock from './useBodyScrollLock';
 import './Aset.css';
 
-// Kamus Standar Alkes & Inventaris Rumah Sakit untuk Auto-Suggestion & Mencegah Typo
+// Kamus Standar Alkes & Inventaris Rumah Sakit untuk Auto-Suggestion & Mencegah Typo (Singkatan Maks. 4 Huruf)
 const STANDARD_HOSPITAL_EQUIPMENT = [
-    { nama: 'Termometer Digital', kode: 'TERMO', kategoriKode: 'AM', kelompokKode: 'K1' },
-    { nama: 'Termometer Inframerah (Thermal Gun)', kode: 'TERMO', kategoriKode: 'AM', kelompokKode: 'K1' },
-    { nama: 'Tensimeter Digital', kode: 'TENSI', kategoriKode: 'AM', kelompokKode: 'K2' },
-    { nama: 'Tensimeter Aneroid (Jarum)', kode: 'TENSI', kategoriKode: 'AM', kelompokKode: 'K2' },
-    { nama: 'Stetoskop Medis', kode: 'STETO', kategoriKode: 'AM', kelompokKode: 'K1' },
-    { nama: 'Patient Monitor', kode: 'MONIT', kategoriKode: 'AM', kelompokKode: 'K2' },
+    { nama: 'Termometer Digital', kode: 'TERM', kategoriKode: 'AM', kelompokKode: 'K1' },
+    { nama: 'Termometer Inframerah (Thermal Gun)', kode: 'TERM', kategoriKode: 'AM', kelompokKode: 'K1' },
+    { nama: 'Tensimeter Digital', kode: 'TENS', kategoriKode: 'AM', kelompokKode: 'K2' },
+    { nama: 'Tensimeter Aneroid (Jarum)', kode: 'TENS', kategoriKode: 'AM', kelompokKode: 'K2' },
+    { nama: 'Stetoskop Medis', kode: 'STET', kategoriKode: 'AM', kelompokKode: 'K1' },
+    { nama: 'Patient Monitor', kode: 'MON', kategoriKode: 'AM', kelompokKode: 'K2' },
     { nama: 'Pulse Oximeter', kode: 'OXIM', kategoriKode: 'AM', kelompokKode: 'K1' },
     { nama: 'Suction Pump Medis', kode: 'SUCT', kategoriKode: 'AM', kelompokKode: 'K2' },
-    { nama: 'Infusion Pump', kode: 'INFUS', kategoriKode: 'AM', kelompokKode: 'K2' },
-    { nama: 'Syringe Pump', kode: 'SYRINGE', kategoriKode: 'AM', kelompokKode: 'K2' },
+    { nama: 'Infusion Pump', kode: 'INFP', kategoriKode: 'AM', kelompokKode: 'K2' },
+    { nama: 'Syringe Pump', kode: 'SYRP', kategoriKode: 'AM', kelompokKode: 'K2' },
     { nama: 'Nebulizer Kompresor', kode: 'NEBU', kategoriKode: 'AM', kelompokKode: 'K2' },
-    { nama: 'Defibrillator / AED', kode: 'DEFIB', kategoriKode: 'AM', kelompokKode: 'K2' },
+    { nama: 'Defibrillator / AED', kode: 'DEFI', kategoriKode: 'AM', kelompokKode: 'K2' },
     { nama: 'Elektrokardiograf (ECG / EKG)', kode: 'ECG', kategoriKode: 'AM', kelompokKode: 'K2' },
     { nama: 'USG Color Doppler', kode: 'USG', kategoriKode: 'AM', kelompokKode: 'K3' },
     { nama: 'Autoclave Sterilisator', kode: 'AUTO', kategoriKode: 'AM', kelompokKode: 'K2' },
-    { nama: 'Centrifuge Laboratorium', kode: 'CENTRI', kategoriKode: 'AM', kelompokKode: 'K2' },
-    { nama: 'Mikroskop Laboratorium Binokuler', kode: 'MIKRO', kategoriKode: 'AM', kelompokKode: 'K2' },
-    { nama: 'Lampu Operasi LED', kode: 'LAMP-OP', kategoriKode: 'AM', kelompokKode: 'K2' },
-    { nama: 'Meja Operasi (Operating Table)', kode: 'MEJA-OP', kategoriKode: 'AM', kelompokKode: 'K3' },
+    { nama: 'Centrifuge Laboratorium', kode: 'CENT', kategoriKode: 'AM', kelompokKode: 'K2' },
+    { nama: 'Mikroskop Laboratorium Binokuler', kode: 'MIKR', kategoriKode: 'AM', kelompokKode: 'K2' },
+    { nama: 'Lampu Operasi LED', kode: 'LMOP', kategoriKode: 'AM', kelompokKode: 'K2' },
+    { nama: 'Meja Operasi (Operating Table)', kode: 'MJOP', kategoriKode: 'AM', kelompokKode: 'K3' },
     { nama: 'Tabung Oksigen & Regulator', kode: 'O2', kategoriKode: 'AM', kelompokKode: 'K2' },
     { nama: 'Bed Pasien Electric (3 Crank)', kode: 'BED', kategoriKode: 'AM', kelompokKode: 'K2' },
     { nama: 'Bed Pasien Manual (2 Crank)', kode: 'BED', kategoriKode: 'FU', kelompokKode: 'K2' },
-    { nama: 'Bed Ginekologi / Obgyn', kode: 'BED-OB', kategoriKode: 'AM', kelompokKode: 'K2' },
+    { nama: 'Bed Ginekologi / Obgyn', kode: 'BDOB', kategoriKode: 'AM', kelompokKode: 'K2' },
     { nama: 'Kursi Roda Standar', kode: 'RODA', kategoriKode: 'AM', kelompokKode: 'K1' },
-    { nama: 'Brankar Pasien (Stretcher)', kode: 'BRANK', kategoriKode: 'AM', kelompokKode: 'K2' },
-    { nama: 'Timbangan Bayi Digital', kode: 'TIMB-B', kategoriKode: 'AM', kelompokKode: 'K1' },
-    { nama: 'Timbangan Pasien Dewasa + Pengukur TB', kode: 'TIMB-D', kategoriKode: 'AM', kelompokKode: 'K1' },
-    { nama: 'Doppler Janin Portabel', kode: 'DOPPLER', kategoriKode: 'AM', kelompokKode: 'K1' },
-    { nama: 'Sphygnomanometer Stand', kode: 'TENSI', kategoriKode: 'AM', kelompokKode: 'K2' },
+    { nama: 'Brankar Pasien (Stretcher)', kode: 'BRNK', kategoriKode: 'AM', kelompokKode: 'K2' },
+    { nama: 'Timbangan Bayi Digital', kode: 'TMBB', kategoriKode: 'AM', kelompokKode: 'K1' },
+    { nama: 'Timbangan Pasien Dewasa + Pengukur TB', kode: 'TMBD', kategoriKode: 'AM', kelompokKode: 'K1' },
+    { nama: 'Doppler Janin Portabel', kode: 'DOPL', kategoriKode: 'AM', kelompokKode: 'K1' },
+    { nama: 'Sphygnomanometer Stand', kode: 'TENS', kategoriKode: 'AM', kelompokKode: 'K2' },
 
     // Non-Medis & Penunjang
     { nama: 'AC Split 1 PK', kode: 'AC', kategoriKode: 'PE', kelompokKode: 'K2' },
     { nama: 'AC Split 2 PK', kode: 'AC', kategoriKode: 'PE', kelompokKode: 'K2' },
-    { nama: 'AC Cassette 4 PK', kode: 'AC-CAS', kategoriKode: 'PE', kelompokKode: 'K2' },
-    { nama: 'Kulkas Vaksin / Medis', kode: 'KLK-MED', kategoriKode: 'PE', kelompokKode: 'K2' },
+    { nama: 'AC Cassette 4 PK', kode: 'ACCS', kategoriKode: 'PE', kelompokKode: 'K2' },
+    { nama: 'Kulkas Vaksin / Medis', kode: 'KLKM', kategoriKode: 'PE', kelompokKode: 'K2' },
     { nama: 'Kulkas Dua Pintu Non Medis', kode: 'KLK', kategoriKode: 'PE', kelompokKode: 'K2' },
     { nama: 'Dispenser Air Panas & Dingin', kode: 'DISP', kategoriKode: 'PE', kelompokKode: 'K1' },
     { nama: 'Televisi LED 32 Inch', kode: 'TV', kategoriKode: 'PE', kelompokKode: 'K1' },
@@ -52,17 +52,19 @@ const STANDARD_HOSPITAL_EQUIPMENT = [
     { nama: 'Pengering Pakaian Laundry', kode: 'DRY', kategoriKode: 'PE', kelompokKode: 'K2' },
     { nama: 'Water Heater Kamar Mandi Pasien', kode: 'WH', kategoriKode: 'PE', kelompokKode: 'K1' },
     { nama: 'Komputer PC All-in-One', kode: 'PC', kategoriKode: 'IT', kelompokKode: 'K1' },
-    { nama: 'Printer Laser Multifungsi', kode: 'PRINT', kategoriKode: 'IT', kelompokKode: 'K1' },
-    { nama: 'Printer Label / Barcode Pasien', kode: 'PRINT-LBL', kategoriKode: 'IT', kelompokKode: 'K1' },
+    { nama: 'Printer Laser Multifungsi', kode: 'PRND', kategoriKode: 'IT', kelompokKode: 'K1' },
+    { nama: 'Printer Label / Barcode Pasien', kode: 'PRNL', kategoriKode: 'IT', kelompokKode: 'K1' },
     { nama: 'Server Komputer Rackmount', kode: 'SRV', kategoriKode: 'IT', kelompokKode: 'K1' },
     { nama: 'UPS Online 1000VA - 3000VA', kode: 'UPS', kategoriKode: 'IT', kelompokKode: 'K1' },
-    { nama: 'Switch Hub Jaringan Gigabit', kode: 'NET-SW', kategoriKode: 'IT', kelompokKode: 'K1' },
-    { nama: 'Lemari Obat Kaca 2 Pintu', kode: 'LEMARI-OB', kategoriKode: 'FU', kelompokKode: 'K1' },
-    { nama: 'Meja Dokter & Kursi Kerja', kode: 'MEJA-DKT', kategoriKode: 'FU', kelompokKode: 'K1' },
-    { nama: 'Kursi Tunggu Pasien 4 Dudukan', kode: 'KURSI-TNG', kategoriKode: 'FU', kelompokKode: 'K1' },
+    { nama: 'Switch Hub Jaringan Gigabit', kode: 'NTSW', kategoriKode: 'IT', kelompokKode: 'K1' },
+    { nama: 'Lemari Obat Kaca 2 Pintu', kode: 'LMOB', kategoriKode: 'FU', kelompokKode: 'K1' },
+    { nama: 'Meja Dokter & Kursi Kerja', kode: 'MDKT', kategoriKode: 'FU', kelompokKode: 'K1' },
+    { nama: 'Kursi Tunggu Pasien 4 Dudukan', kode: 'KUTU', kategoriKode: 'FU', kelompokKode: 'K1' },
     { nama: 'Ambulans Transport Pasien', kode: 'AMB', kategoriKode: 'KD', kelompokKode: 'K2' },
     { nama: 'Genset Standby 100 kVA', kode: 'GEN', kategoriKode: 'PE', kelompokKode: 'K3' },
 ];
+
+const sanitizeShortKode = (raw) => String(raw || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 4);
 
 export default function AsetJenis() {
     const toast = useToast();
@@ -212,22 +214,45 @@ export default function AsetJenis() {
     // Pilih item suggestion dari kamus alkes RS
     const handleSelectSuggestion = (item) => {
         const katKode = item.kategori_kode || item.kategoriKode;
-        const kelKode = item.kelompok_kode || item.kelompokKode;
+        const rawKelKode = String(item.kelompok_kode || item.kelompokKode || '').toUpperCase();
+        const kelAliasMap = { K1: 'KEL1', K2: 'KEL2', K3: 'KEL3', K4: 'KEL4', BG: 'BANG_P', NON: 'TANAH' };
+        const kelKode = kelAliasMap[rawKelKode] || rawKelKode;
 
         // Cari id kategori yang cocok
         const matchedKat = kategoriList.find(k => k.kode === katKode);
         // Cari id kelas aset yang cocok
-        const matchedKel = kelompokList.find(kl => kl.kode === kelKode);
+        const matchedKel =
+            kelompokList.find(kl => kl.kode === kelKode) ||
+            kelompokList.find(kl => kl.kode === rawKelKode) ||
+            (katKode === 'LVA'
+                ? kelompokList.find(kl => kl.kode === 'LVA' || kl.disusutkan === false)
+                : null);
 
+        const cleanSuggestedKode = sanitizeShortKode(item.kode);
         setModalData(prev => ({
             ...prev,
             nama: item.nama,
-            kode: prev.kode || item.kode,
+            kode: prev.kode || cleanSuggestedKode,
             kategori: matchedKat ? matchedKat.id : prev.kategori,
             kelompok_default: matchedKel ? matchedKel.id : prev.kelompok_default,
         }));
         setShowSuggestions(false);
     };
+
+    const handleKategoriModalChange = (nextKatId) => {
+        const nextKat = kategoriList.find(k => String(k.id) === String(nextKatId));
+        setModalData(prev => {
+            const next = { ...prev, kategori: nextKatId };
+            if (nextKat?.kode === 'LVA') {
+                const lvaKel = kelompokList.find(kl => kl.kode === 'LVA') || kelompokList.find(kl => kl.disusutkan === false);
+                if (lvaKel) next.kelompok_default = lvaKel.id;
+            }
+            return next;
+        });
+    };
+
+    const selectedModalKat = kategoriList.find(k => String(k.id) === String(modalData.kategori));
+    const isModalLvaKat = selectedModalKat?.kode === 'LVA';
 
     const handleOpenAdd = () => {
         setEditItem(null);
@@ -257,24 +282,34 @@ export default function AsetJenis() {
 
     const handleSubmit = async (e) => {
         e.preventDefault();
+        const cleanedKode = sanitizeShortKode(modalData.kode);
+        if (!cleanedKode) {
+            toast.error('Kode singkatan / prefix aset wajib diisi.');
+            return;
+        }
+        if (String(modalData.kode || '').trim().length > 4) {
+            toast.error('Kode singkatan maksimal 4 huruf/karakter.');
+            return;
+        }
+        const payload = { ...modalData, kode: cleanedKode };
         setSaving(true);
         try {
             if (editItem) {
-                const res = await api.patch(`/aset/jenis/${editItem.id}/`, modalData);
+                const res = await api.patch(`/aset/jenis/${editItem.id}/`, payload);
                 const syncedCount = Number(res.data?.updated_aset_count || 0);
                 toast.success(
                     syncedCount > 0
-                        ? `Jenis barang ${modalData.nama} berhasil diperbarui (${syncedCount} kode aset ikut disesuaikan).`
-                        : `Jenis barang ${modalData.nama} berhasil diperbarui.`
+                        ? `Jenis barang ${payload.nama} berhasil diperbarui (${syncedCount} kode aset ikut disesuaikan).`
+                        : `Jenis barang ${payload.nama} berhasil diperbarui.`
                 );
             } else {
-                await api.post('/aset/jenis/', modalData);
-                toast.success(`Jenis barang ${modalData.nama} berhasil ditambahkan.`);
+                await api.post('/aset/jenis/', payload);
+                toast.success(`Jenis barang ${payload.nama} berhasil ditambahkan.`);
             }
             setIsModalOpen(false);
             loadData();
         } catch (err) {
-            toast.error(err.response?.data?.detail || err.response?.data?.nama?.[0] || 'Gagal menyimpan jenis aset.');
+            toast.error(err.response?.data?.kode?.[0] || err.response?.data?.detail || err.response?.data?.nama?.[0] || 'Gagal menyimpan jenis aset.');
         } finally {
             setSaving(false);
         }
@@ -392,9 +427,11 @@ export default function AsetJenis() {
                                         </span>
                                     </td>
                                     <td className="aset-num-cell aset-cell-muted" style={{ textAlign: 'center' }}>
-                                        {item.masa_manfaat_bulan
-                                            ? `${Math.round(item.masa_manfaat_bulan / 12)} Thn (${item.masa_manfaat_bulan} bln)`
-                                            : '—'}
+                                        {item.kelompok_disusutkan === false
+                                            ? 'Tidak Disusutkan'
+                                            : item.masa_manfaat_bulan
+                                                ? `${Math.round(item.masa_manfaat_bulan / 12)} Thn (${item.masa_manfaat_bulan} bln)`
+                                                : '—'}
                                     </td>
                                     <td className="aset-col-aksi">
                                         <div style={{ display: 'inline-flex', gap: '2px' }}>
@@ -533,17 +570,20 @@ export default function AsetJenis() {
 
                                 {/* Kode Prefix */}
                                 <div className="aset-form-group">
-                                    <label className="aset-form-label">Kode Singkatan / Prefix Aset *</label>
+                                    <label className="aset-form-label">
+                                        Kode Singkatan / Prefix Aset * <span style={{ fontSize: '11px', opacity: 0.75 }}>(Maks. 4 Huruf)</span>
+                                    </label>
                                     <input
                                         type="text"
                                         className="aset-form-input"
-                                        placeholder="Contoh: AC / BED / TERMO / USG"
+                                        placeholder="Contoh: AC / BED / TERM / USG"
+                                        maxLength={4}
                                         value={modalData.kode}
-                                        onChange={e => setModalData({ ...modalData, kode: e.target.value.toUpperCase() })}
+                                        onChange={e => setModalData({ ...modalData, kode: sanitizeShortKode(e.target.value) })}
                                         required
                                     />
                                     <span style={{ fontSize: '10.5px', color: '#94a3b8', marginTop: '2px', display: 'block' }}>
-                                        Digunakan pada pembentukan kode aset fisik, contoh: <code>PE-AC-2026-0001</code>
+                                        Maksimal 4 huruf kapital tanpa spasi/simbol. Contoh kode aset: <code>PE-AC-2026-0001</code>
                                         {editItem ? ' • Jika singkatan atau kategori diubah, kode aset terkait ikut diperbarui.' : ''}
                                     </span>
                                 </div>
@@ -554,7 +594,7 @@ export default function AsetJenis() {
                                     <select
                                         className="aset-form-select"
                                         value={modalData.kategori}
-                                        onChange={e => setModalData({ ...modalData, kategori: e.target.value })}
+                                        onChange={e => handleKategoriModalChange(e.target.value)}
                                         required
                                     >
                                         <option value="">-- Pilih Kategori --</option>
@@ -571,17 +611,22 @@ export default function AsetJenis() {
                                         className="aset-form-select"
                                         value={modalData.kelompok_default}
                                         onChange={e => setModalData({ ...modalData, kelompok_default: e.target.value })}
+                                        disabled={isModalLvaKat}
                                         required
                                     >
                                         <option value="">-- Pilih Kelas Aset --</option>
                                         {kelompokList.map(kl => (
                                             <option key={kl.id} value={kl.id}>
-                                                {kl.nama} ({kl.masa_manfaat_tahun} Thn / Tarif {kl.tarif_garis_lurus}%)
+                                                {kl.disusutkan === false
+                                                    ? `${kl.nama} (Tidak Disusutkan / 0%)`
+                                                    : `${kl.nama} (${kl.masa_manfaat_tahun} Thn / Tarif ${kl.tarif_garis_lurus}%)`}
                                             </option>
                                         ))}
                                     </select>
-                                    <span style={{ fontSize: '10.5px', color: '#38bdf8', marginTop: '2px', display: 'block' }}>
-                                        Saat pendaftaran aset baru, kelas aset ini otomatis terkunci (read-only) untuk jenis ini.
+                                    <span style={{ fontSize: '10.5px', color: isModalLvaKat ? '#34d399' : '#38bdf8', marginTop: '2px', display: 'block' }}>
+                                        {isModalLvaKat
+                                            ? 'Kategori Low Value Aset otomatis menggunakan kelas Tidak Disusutkan (0%).'
+                                            : 'Saat pendaftaran aset baru, kelas aset ini otomatis terkunci (read-only) untuk jenis ini.'}
                                     </span>
                                 </div>
                             </div>

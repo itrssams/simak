@@ -14,15 +14,23 @@ export default function QrLabelModal({ aset, isOpen, onClose }) {
 
     // Format payload lengkap agar saat QR di-scan oleh kamera HP / barcode reader
     // memunculkan detail lengkap: Kode Aset, Nama Barang, Spesifikasi/Merek, dan Unit Penanggung Jawab
-    const spesifikasiText = [aset.merk, aset.spesifikasi].filter(Boolean).join(' - ') || '-';
-    const unitText = [aset.unit_nama, aset.ruangan_nama || aset.lokasi_teks].filter(Boolean).join(' - ') || '-';
+    const cleanText = (val) => {
+        const s = String(val ?? '').trim();
+        return s && s !== '-' ? s : '';
+    };
+    const deskripsiClean = cleanText(aset.deskripsi) || '-';
+    const merkClean = cleanText(aset.merk);
+    const spekClean = cleanText(aset.spesifikasi);
+    const snClean = cleanText(aset.nomor_seri);
+    const spesifikasiText = [merkClean, spekClean].filter(Boolean).join(' - ') || '-';
+    const unitText = [cleanText(aset.unit_nama), cleanText(aset.ruangan_nama) || cleanText(aset.lokasi_teks)].filter(Boolean).join(' - ') || '-';
 
     const qrPayload = [
         `RS SIAGA AL-MUNAWWARAH`,
-        `Kode Aset: ${aset.kode_aset || '-'}`,
-        `Nama Barang: ${aset.deskripsi || '-'}`,
-        `Spesifikasi: ${spesifikasiText}`,
-        aset.nomor_seri ? `No. Seri: ${aset.nomor_seri}` : null,
+        `Kode Aset: ${cleanText(aset.kode_aset) || '-'}`,
+        `Nama Barang: ${deskripsiClean}`,
+        spesifikasiText !== '-' ? `Spesifikasi: ${spesifikasiText}` : null,
+        snClean ? `No. Seri: ${snClean}` : null,
         `Unit: ${unitText}`,
     ].filter(Boolean).join('\n');
 
@@ -136,12 +144,13 @@ export default function QrLabelModal({ aset, isOpen, onClose }) {
                                     includeMargin={false}
                                 />
                             </div>
-                            <div className="aset-qr-info" style={{ textAlign: 'left' }}>
+                            <div className="aset-qr-info" style={{ textAlign: 'left', minWidth: 0 }}>
                                 <div className="aset-qr-hospital">RS SIAGA AL-MUNAWWARAH</div>
                                 <div className="aset-qr-code">{aset.kode_aset}</div>
                                 <div className="aset-qr-desc">
-                                    {aset.deskripsi} {aset.merk ? `(${aset.merk})` : ''}
-                                    {aset.spesifikasi ? ` - ${aset.spesifikasi}` : ''}
+                                    {deskripsiClean}
+                                    {merkClean ? ` (${merkClean})` : ''}
+                                    {spekClean ? ` - ${spekClean}` : ''}
                                 </div>
                                 <div className="aset-qr-loc">
                                     {unitText}
@@ -152,20 +161,11 @@ export default function QrLabelModal({ aset, isOpen, onClose }) {
 
                     {/* Payload Preview */}
                     <div className="aset-form-section" style={{ marginTop: '16px', padding: '12px 14px', textAlign: 'left' }}>
-                        <div style={{ fontSize: '11px', color: '#6366f1', fontWeight: 600, marginBottom: '6px', display: 'flex', alignItems: 'center', gap: '5px' }}>
+                        <div style={{ fontSize: '11.5px', color: '#818cf8', fontWeight: 600, marginBottom: '8px', display: 'flex', alignItems: 'center', gap: '6px' }}>
                             <QrCode size={13} />
                             Teks Muncul Saat QR Di-Scan:
                         </div>
-                        <pre className="aset-readonly-box" style={{
-                            margin: 0,
-                            fontSize: '11px',
-                            whiteSpace: 'pre-wrap',
-                            fontFamily: 'monospace',
-                            padding: '8px 10px',
-                            height: 'auto',
-                            display: 'block',
-                            lineHeight: 1.45,
-                        }}>
+                        <pre className="aset-qr-payload-pre">
                             {qrPayload}
                         </pre>
                     </div>

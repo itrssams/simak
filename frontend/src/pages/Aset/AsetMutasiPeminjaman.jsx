@@ -20,6 +20,7 @@ import { useToast } from '../../context/ToastContext';
 import { SimplePagination } from '../../utils/pagination';
 import SearchableSelect from '../../components/SearchableSelect';
 import DateField from '../../components/DateField';
+import AsetMultiSelect from './AsetMultiSelect';
 import useBodyScrollLock from './useBodyScrollLock';
 import {
     isAsetManagerUser,
@@ -150,7 +151,7 @@ export default function AsetMutasiPeminjaman() {
     const [mutasiRingkasan, setMutasiRingkasan] = useState(null);
     const [loadingMutasi, setLoadingMutasi] = useState(false);
     const [mutQ, setMutQ] = useState('');
-    const [mutStatus, setMutStatus] = useState('');
+    const [mutStatus, setMutStatus] = useState([]);
     const [mutUnit, setMutUnit] = useState('');
     const [mutPage, setMutPage] = useState(1);
     const [mutPageSize, setMutPageSize] = useState(15);
@@ -188,7 +189,7 @@ export default function AsetMutasiPeminjaman() {
     const [pjmRingkasan, setPjmRingkasan] = useState(null);
     const [loadingPjm, setLoadingPjm] = useState(false);
     const [pjmQ, setPjmQ] = useState('');
-    const [pjmStatus, setPjmStatus] = useState('');
+    const [pjmStatus, setPjmStatus] = useState([]);
     const [pjmTipe, setPjmTipe] = useState('');
     const [pjmTempo, setPjmTempo] = useState(queryParams.get('tempo') || '');
     const [pjmPage, setPjmPage] = useState(1);
@@ -291,7 +292,7 @@ export default function AsetMutasiPeminjaman() {
         try {
             const params = { page: mutPage, page_size: mutPageSize };
             if (mutQ.trim()) params.q = mutQ.trim();
-            if (mutStatus) params.status = mutStatus;
+            if (mutStatus.length > 0) params.status = mutStatus.join(',');
             if (mutUnit) params.unit_id = mutUnit;
             const res = await api.get('/aset/mutasi/', { params });
             if (res.data && res.data.results) {
@@ -314,7 +315,7 @@ export default function AsetMutasiPeminjaman() {
         try {
             const params = { page: pjmPage, page_size: pjmPageSize };
             if (pjmQ.trim()) params.q = pjmQ.trim();
-            if (pjmStatus) params.status = pjmStatus;
+            if (pjmStatus.length > 0) params.status = pjmStatus.join(',');
             if (pjmTipe) params.peminjam_tipe = pjmTipe;
             if (pjmTempo) params.tempo = pjmTempo;
             const res = await api.get('/aset/peminjaman/', { params });
@@ -354,9 +355,8 @@ export default function AsetMutasiPeminjaman() {
     }, [verifiedAssets]);
 
     const filteredTargetRooms = useMemo(() => {
-        if (!mutForm.unit_tujuan) return [];
-        return ruanganList.filter(r => r.is_active !== false && String(r.unit) === String(mutForm.unit_tujuan));
-    }, [ruanganList, mutForm.unit_tujuan]);
+        return ruanganList.filter(r => r.is_active !== false);
+    }, [ruanganList]);
 
     const selectedMutAsset = useMemo(
         () => verifiedAssets.find(a => String(a.id) === String(mutForm.aset)) || null,
@@ -796,16 +796,14 @@ export default function AsetMutasiPeminjaman() {
                                 onChange={e => { setMutQ(e.target.value); setMutPage(1); }}
                             />
                         </div>
-                        <select
-                            className="aset-select"
-                            value={mutStatus}
-                            onChange={e => { setMutStatus(e.target.value); setMutPage(1); }}
-                        >
-                            <option value="">Semua Status</option>
-                            {MUTASI_STATUS_OPTIONS.map(o => (
-                                <option key={o.value} value={o.value}>{o.label}</option>
-                            ))}
-                        </select>
+                        <AsetMultiSelect
+                            options={MUTASI_STATUS_OPTIONS}
+                            selected={mutStatus}
+                            onChange={(next) => { setMutStatus(next); setMutPage(1); }}
+                            placeholder="Semua Status"
+                            title="Filter Status Mutasi (Multi-pilih)"
+                            countLabel="Status Dipilih"
+                        />
                         {canFilterUnits && (
                             <select
                                 className="aset-select"
@@ -992,16 +990,14 @@ export default function AsetMutasiPeminjaman() {
                                 onChange={e => { setPjmQ(e.target.value); setPjmPage(1); }}
                             />
                         </div>
-                        <select
-                            className="aset-select"
-                            value={pjmStatus}
-                            onChange={e => { setPjmStatus(e.target.value); setPjmPage(1); }}
-                        >
-                            <option value="">Semua Status</option>
-                            {PEMINJAMAN_STATUS_OPTIONS.map(o => (
-                                <option key={o.value} value={o.value}>{o.label}</option>
-                            ))}
-                        </select>
+                        <AsetMultiSelect
+                            options={PEMINJAMAN_STATUS_OPTIONS}
+                            selected={pjmStatus}
+                            onChange={(next) => { setPjmStatus(next); setPjmPage(1); }}
+                            placeholder="Semua Status"
+                            title="Filter Status Peminjaman (Multi-pilih)"
+                            countLabel="Status Dipilih"
+                        />
                         <select
                             className="aset-select"
                             value={pjmTipe}
@@ -1185,7 +1181,7 @@ export default function AsetMutasiPeminjaman() {
                                         <select
                                             className="aset-form-select"
                                             value={mutForm.unit_tujuan}
-                                            onChange={e => setMutForm({ ...mutForm, unit_tujuan: e.target.value, ruangan_tujuan: '' })}
+                                            onChange={e => setMutForm({ ...mutForm, unit_tujuan: e.target.value })}
                                             required
                                         >
                                             <option value="">-- Pilih Unit Tujuan --</option>
@@ -1211,7 +1207,9 @@ export default function AsetMutasiPeminjaman() {
                                         >
                                             <option value="">-- Pilih Ruangan Tujuan --</option>
                                             {filteredTargetRooms.map(r => (
-                                                <option key={r.id} value={r.id}>{r.nama}</option>
+                                                <option key={r.id} value={r.id}>
+                                                    {r.nama}{r.lantai_gedung ? ` (${r.lantai_gedung})` : ''}
+                                                </option>
                                             ))}
                                         </select>
                                     </div>

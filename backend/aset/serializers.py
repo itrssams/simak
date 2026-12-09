@@ -1,4 +1,5 @@
 import os
+import re
 from datetime import timedelta
 from decimal import Decimal
 from django.db import transaction
@@ -68,6 +69,16 @@ def is_aset_manager(user):
     return False
 
 
+def can_verify_aset(user):
+    """
+    Menentukan apakah user berhak memverifikasi / menolak pendaftaran aset unit.
+    Hanya user dengan toggle Verifikator Aset atau Superuser.
+    """
+    if not user or not user.is_authenticated:
+        return False
+    return bool(user.is_superuser or getattr(user, 'is_aset_verifikator', False))
+
+
 def _is_technician_unit_name(nama):
     lower = (nama or '').lower()
     return any(kw in lower for kw in ('ipsrs', 'elektro', 'atem'))
@@ -95,7 +106,7 @@ def get_aset_accessible_unit_ids(user):
     """
     if not user or not user.is_authenticated:
         return []
-    if is_financial_viewer(user):
+    if is_financial_viewer(user) or can_verify_aset(user):
         return None
     unit_id = getattr(user, 'unit_id', None)
     if not unit_id:
@@ -121,24 +132,65 @@ class AsetJenisSerializer(serializers.ModelSerializer):
     kategori_nama = serializers.CharField(source='kategori.nama', read_only=True)
     kategori_kode = serializers.CharField(source='kategori.kode', read_only=True)
     kelompok_nama = serializers.CharField(source='kelompok_default.nama', read_only=True)
+    kelompok_kode = serializers.CharField(source='kelompok_default.kode', read_only=True, default=None)
+    kelompok_disusutkan = serializers.BooleanField(source='kelompok_default.disusutkan', read_only=True, default=True)
     masa_manfaat_bulan = serializers.IntegerField(source='kelompok_default.masa_manfaat_bulan', read_only=True)
 
     class Meta:
         model = AsetJenis
         fields = [
             'id', 'kategori', 'kategori_nama', 'kategori_kode',
-            'kode', 'nama', 'kelompok_default', 'kelompok_nama',
+            'kode', 'nama', 'kelompok_default', 'kelompok_nama', 'kelompok_kode', 'kelompok_disusutkan',
             'masa_manfaat_bulan', 'sort_order'
         ]
 
+    def validate_kode(self, value):
+        cleaned = (value or '').strip().upper()
+        if not cleaned:
+            raise serializers.ValidationError('Kode singkatan / prefix aset wajib diisi.')
+        if len(cleaned) > 4:
+            raise serializers.ValidationError('Kode singkatan / prefix aset maksimal 4 huruf/karakter.')
+        if not re.fullmatch(r'[A-Z0-9]{1,4}', cleaned):
+            raise serializers.ValidationError(
+                'Kode singkatan hanya boleh berisi huruf atau angka tanpa spasi/simbol (maksimal 4 karakter).'
+            )
+        return cleaned
+
+    def validate(self, data):
+        kategori = data.get('kategori', getattr(self.instance, 'kategori', None) if self.instance else None)
+        kelompok_default = data.get(
+            'kelompok_default',
+            getattr(self.instance, 'kelompok_default', None) if self.instance else None,
+        )
+        # Kategori Low Value Aset (LVA) selalu dipasangkan dengan kelompok tidak disusutkan
+        if kategori and kategori.kode == 'LVA':
+            if kelompok_default is None or kelompok_default.disusutkan:
+                lva_kelompok = (
+                    AsetKelompok.objects.filter(kode='LVA').first()
+                    or AsetKelompok.objects.filter(disusutkan=False).order_by('-sort_order', 'id').first()
+                )
+                if lva_kelompok:
+                    data['kelompok_default'] = lva_kelompok
+        return data
+
 
 class AsetRuanganSerializer(serializers.ModelSerializer):
-    unit_nama = serializers.CharField(source='unit.nama', read_only=True)
     aset_count = serializers.SerializerMethodField()
 
     class Meta:
         model = AsetRuangan
-        fields = ['id', 'nama', 'unit', 'unit_nama', 'lantai_gedung', 'is_active', 'keterangan', 'aset_count']
+        fields = ['id', 'nama', 'lantai_gedung', 'is_active', 'keterangan', 'aset_count']
+
+    def validate_nama(self, value):
+        cleaned = ' '.join((value or '').split())
+        if not cleaned:
+            raise serializers.ValidationError('Nama ruangan wajib diisi.')
+        qs = AsetRuangan.objects.filter(nama__iexact=cleaned)
+        if self.instance:
+            qs = qs.exclude(pk=self.instance.pk)
+        if qs.exists():
+            raise serializers.ValidationError(f'Ruangan "{cleaned}" sudah terdaftar di Master Ruangan.')
+        return cleaned
 
     def get_aset_count(self, obj):
         return obj.aset_list.count()
@@ -187,8 +239,11 @@ class AsetListSerializer(serializers.ModelSerializer):
     unit_nama = serializers.CharField(source='unit.nama', read_only=True)
     ruangan_nama = serializers.CharField(source='ruangan.nama', read_only=True)
     kelompok_nama = serializers.CharField(source='kelompok.nama', read_only=True)
+    kelompok_kode = serializers.CharField(source='kelompok.kode', read_only=True, default=None)
+    kelompok_disusutkan = serializers.BooleanField(source='kelompok.disusutkan', read_only=True, default=True)
     status_kelayakan_label = serializers.CharField(source='get_status_kelayakan_display', read_only=True)
     status_aset_label = serializers.CharField(source='get_status_aset_display', read_only=True)
+    status_kepemilikan_label = serializers.CharField(source='get_status_kepemilikan_display', read_only=True)
     status_data_label = serializers.CharField(source='get_status_data_display', read_only=True)
     status_verifikasi_label = serializers.CharField(source='get_status_verifikasi_display', read_only=True)
     verified_by_nama = serializers.SerializerMethodField()
@@ -209,11 +264,11 @@ class AsetListSerializer(serializers.ModelSerializer):
             'status_verifikasi', 'status_verifikasi_label',
             'verified_by', 'verified_by_nama', 'verified_at', 'catatan_verifikasi',
             'created_by', 'created_by_nama',
-            'status_kepemilikan',
+            'status_kepemilikan', 'status_kepemilikan_label',
             'tahun_pembuatan', 'bulan_perolehan',
             'garansi_mulai', 'garansi_berakhir', 'garansi_penyedia', 'status_garansi',
             'foto', 'foto_awal', 'foto_terkini', 'rekomendasi_tindakan', 'catatan',
-            'kelompok', 'kelompok_nama', 'masa_manfaat_bulan',
+            'kelompok', 'kelompok_nama', 'kelompok_kode', 'kelompok_disusutkan', 'masa_manfaat_bulan',
             'updated_at',
             # Bagian finansial (akan disensor jika bukan admin/finansial):
             'harga_perolehan', 'penyusutan'
@@ -260,8 +315,11 @@ class AsetDetailSerializer(serializers.ModelSerializer):
     unit_nama = serializers.CharField(source='unit.nama', read_only=True)
     ruangan_nama = serializers.CharField(source='ruangan.nama', read_only=True)
     kelompok_nama = serializers.CharField(source='kelompok.nama', read_only=True)
+    kelompok_kode = serializers.CharField(source='kelompok.kode', read_only=True, default=None)
+    kelompok_disusutkan = serializers.BooleanField(source='kelompok.disusutkan', read_only=True, default=True)
     status_kelayakan_label = serializers.CharField(source='get_status_kelayakan_display', read_only=True)
     status_aset_label = serializers.CharField(source='get_status_aset_display', read_only=True)
+    status_kepemilikan_label = serializers.CharField(source='get_status_kepemilikan_display', read_only=True)
     status_data_label = serializers.CharField(source='get_status_data_display', read_only=True)
     status_verifikasi_label = serializers.CharField(source='get_status_verifikasi_display', read_only=True)
     verified_by_nama = serializers.SerializerMethodField()
@@ -332,10 +390,10 @@ class AsetDetailSerializer(serializers.ModelSerializer):
             'status_verifikasi', 'status_verifikasi_label',
             'verified_by', 'verified_by_nama', 'verified_at', 'catatan_verifikasi',
             'created_by', 'created_by_nama',
-            'status_kepemilikan',
+            'status_kepemilikan', 'status_kepemilikan_label',
             'tahun_pembuatan', 'bulan_perolehan',
             'garansi_mulai', 'garansi_berakhir', 'garansi_penyedia', 'status_garansi',
-            'kelompok', 'kelompok_nama', 'masa_manfaat_bulan',
+            'kelompok', 'kelompok_nama', 'kelompok_kode', 'kelompok_disusutkan', 'masa_manfaat_bulan',
             'foto', 'foto_awal', 'foto_terkini', 'rekomendasi_tindakan', 'catatan',
             'created_at', 'updated_at', 'riwayat_list', 'perbaikan_list',
             'dokumen_list', 'pemeliharaan_list', 'peminjaman_aktif',
@@ -458,11 +516,6 @@ class AsetInputSerializer(serializers.ModelSerializer):
             if val is None or (isinstance(val, str) and not val.strip()):
                 errors[field] = f'{label} wajib diisi.'
 
-        unit_resolved = data.get('unit', getattr(self.instance, 'unit', None) if self.instance else None)
-        ruangan_resolved = data.get('ruangan', getattr(self.instance, 'ruangan', None) if self.instance else None)
-        if ruangan_resolved and unit_resolved and ruangan_resolved.unit_id != unit_resolved.id:
-            errors['ruangan'] = 'Ruangan master harus sesuai dengan unit penanggung jawab yang dipilih.'
-
         # Validasi harga perolehan opsional (boleh 0 / kosong saat pendataan awal, asal tidak negatif)
         harga = data.get('harga_perolehan', getattr(self.instance, 'harga_perolehan', None) if self.instance else None)
         if harga is None:
@@ -505,46 +558,75 @@ class AsetInputSerializer(serializers.ModelSerializer):
             if kd_qs.exists():
                 errors['kode_aset'] = f'Kode aset "{kd_clean}" sudah digunakan di sistem.'
 
-        # 2c. Anti Duplikat Kombinasi Fisik Aset Baru (jika nomor seri kosong)
-        if not self.instance and not nomor_seri.strip():
-            deskripsi = (data.get('deskripsi') or '').strip()
-            merk = (data.get('merk') or '').strip()
-            unit = data.get('unit')
-            ruangan = data.get('ruangan')
-            if deskripsi and merk and unit:
-                combo_qs = Aset.objects.filter(
-                    deskripsi__iexact=deskripsi,
-                    merk__iexact=merk,
-                    unit=unit,
-                    status_aset__in=['aktif', 'dalam_perbaikan']
-                )
-                if ruangan:
-                    combo_qs = combo_qs.filter(ruangan=ruangan)
-                else:
-                    lokasi_clean = (data.get('lokasi_teks') or '').strip()
-                    combo_qs = combo_qs.filter(ruangan__isnull=True, lokasi_teks__iexact=lokasi_clean)
-                if combo_qs.exists():
-                    existing = combo_qs.first()
-                    errors['deskripsi'] = f'Peringatan Duplikasi: Aset serupa "{deskripsi}" ({merk}) di unit/ruangan ini sudah terdaftar ({existing.kode_aset}). Mohon pastikan kembali atau cantumkan nomor seri unik untuk membedakan.'
-
         garansi_mulai = data.get('garansi_mulai', getattr(self.instance, 'garansi_mulai', None) if self.instance else None)
         garansi_berakhir = data.get('garansi_berakhir', getattr(self.instance, 'garansi_berakhir', None) if self.instance else None)
         if garansi_mulai and garansi_berakhir and garansi_berakhir < garansi_mulai:
             errors['garansi_berakhir'] = 'Tanggal berakhir garansi tidak boleh lebih awal dari tanggal mulai garansi.'
 
+        # Validasi status operasional pada form CRUD:
+        # Hanya aktif, dalam_perbaikan, dan tidak_digunakan yang dapat dipilih langsung;
+        # status afkir/penghapusan dan dipinjamkan dikelola oleh modul masing-masing.
+        if self.instance is not None:
+            current_status = self.instance.status_aset
+            incoming_status = data.get('status_aset', current_status)
+            if current_status in Aset.AFKIR_MANAGED_STATUS_VALUES:
+                if incoming_status != current_status:
+                    errors['status_aset'] = (
+                        'Aset sudah melalui prosedur Penghapusan & Afkir sehingga status operasionalnya tidak dapat diubah manual.'
+                    )
+            elif current_status == 'dipinjamkan':
+                if incoming_status != current_status:
+                    errors['status_aset'] = (
+                        'Aset sedang berstatus Dipinjamkan; pengembalian aset dilakukan melalui menu Mutasi & Peminjaman.'
+                    )
+            elif incoming_status in Aset.AFKIR_MANAGED_STATUS_VALUES:
+                errors['status_aset'] = (
+                    'Untuk mengafkirkan / menghapuskan aset, gunakan prosedur di menu Penghapusan & Afkir.'
+                )
+            elif incoming_status not in Aset.MANUAL_STATUS_ASET_VALUES:
+                errors['status_aset'] = (
+                    'Status operasional hanya dapat dipilih Aktif, Dalam Perbaikan, atau Tidak Digunakan. Untuk peminjaman gunakan menu Mutasi & Peminjaman.'
+                )
+        else:
+            incoming_status = data.get('status_aset')
+            if incoming_status in Aset.AFKIR_MANAGED_STATUS_VALUES:
+                errors['status_aset'] = (
+                    'Untuk mengafkirkan / menghapuskan aset, gunakan prosedur di menu Penghapusan & Afkir.'
+                )
+            elif incoming_status and incoming_status not in Aset.MANUAL_STATUS_ASET_VALUES:
+                errors['status_aset'] = (
+                    'Status operasional hanya dapat dipilih Aktif, Dalam Perbaikan, atau Tidak Digunakan. Untuk peminjaman gunakan menu Mutasi & Peminjaman.'
+                )
+
         if errors:
             raise serializers.ValidationError(errors)
 
-        # Auto tentukan kelompok & masa manfaat dari jenis jika belum diisi
+        # Auto tentukan kelompok & masa manfaat dari jenis jika belum diisi atau jenis berubah
         jenis = data.get('jenis', getattr(self.instance, 'jenis', None) if self.instance else None)
-        kelompok = data.get('kelompok', getattr(self.instance, 'kelompok', None) if self.instance else None)
-        masa_manfaat = data.get('masa_manfaat_bulan', getattr(self.instance, 'masa_manfaat_bulan', None) if self.instance else None)
+        explicit_kelompok = data.get('kelompok') if 'kelompok' in data else None
+        old_kelompok = getattr(self.instance, 'kelompok', None) if self.instance else None
+        jenis_changed = bool(self.instance and 'jenis' in data and jenis and jenis.id != self.instance.jenis_id)
 
-        if jenis and not kelompok and jenis.kelompok_default:
-            data['kelompok'] = jenis.kelompok_default
+        if explicit_kelompok is not None:
+            resolved_kelompok = explicit_kelompok
+        elif jenis and (self.instance is None or old_kelompok is None or jenis_changed):
+            resolved_kelompok = jenis.kelompok_default
+            if not resolved_kelompok and jenis.kategori and jenis.kategori.kode == 'LVA':
+                resolved_kelompok = AsetKelompok.objects.filter(kode='LVA').first()
+            if resolved_kelompok is not None:
+                data['kelompok'] = resolved_kelompok
+        else:
+            resolved_kelompok = old_kelompok
 
-        if data.get('kelompok') and (not masa_manfaat or masa_manfaat == 0):
-            data['masa_manfaat_bulan'] = data['kelompok'].masa_manfaat_bulan
+        masa_manfaat = data.get(
+            'masa_manfaat_bulan',
+            getattr(self.instance, 'masa_manfaat_bulan', None) if self.instance else None,
+        )
+        if resolved_kelompok:
+            if not resolved_kelompok.disusutkan:
+                data['masa_manfaat_bulan'] = 0
+            elif not masa_manfaat or masa_manfaat == 0 or (self.instance and resolved_kelompok != old_kelompok):
+                data['masa_manfaat_bulan'] = resolved_kelompok.masa_manfaat_bulan
 
         # Status kelengkapan data
         bulan_perolehan = data.get('bulan_perolehan', getattr(self.instance, 'bulan_perolehan', None) if self.instance else None)
@@ -1118,9 +1200,6 @@ class AsetMutasiSerializer(serializers.ModelSerializer):
                 raise serializers.ValidationError({'aset': f'Aset berstatus "{aset_obj.get_status_aset_display()}" tidak dapat dimutasi.'})
             if AsetMutasi.objects.filter(aset=aset_obj, status__in=('menunggu_verifikasi', 'disetujui')).exists():
                 raise serializers.ValidationError({'aset': 'Aset ini masih memiliki pengajuan mutasi yang sedang diproses.'})
-
-        if ruangan_tujuan and unit_tujuan and ruangan_tujuan.unit_id != unit_tujuan.id:
-            raise serializers.ValidationError({'ruangan_tujuan': 'Ruangan tujuan harus berada pada unit tujuan yang dipilih.'})
 
         if self.instance is None and aset_obj and unit_tujuan:
             same_unit = unit_tujuan.id == aset_obj.unit_id

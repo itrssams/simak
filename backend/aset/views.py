@@ -30,7 +30,7 @@ from .serializers import (
     AsetPenghapusanSerializer, AsetPenghapusanNilaiSerializer,
     AsetPenghapusanSetujuiSerializer, AsetPenghapusanEksekusiSerializer,
     compute_aset_status_data,
-    is_financial_viewer, is_aset_manager, can_handle_aset_perbaikan, get_aset_accessible_unit_ids,
+    is_financial_viewer, is_aset_manager, can_verify_aset, can_handle_aset_perbaikan, get_aset_accessible_unit_ids,
 )
 from .services import (
     generate_kode_aset,
@@ -38,6 +38,16 @@ from .services import (
     _resolve_kode_aset_year,
     add_months,
 )
+
+
+def _parse_csv_query_list(request, param_name, ignore_values=('all',)):
+    values = []
+    for raw_val in request.query_params.getlist(param_name):
+        for part in raw_val.split(','):
+            cleaned = part.strip()
+            if cleaned and cleaned not in ignore_values:
+                values.append(cleaned)
+    return values
 
 
 def _scope_unit_queryset(qs, user, field_name='unit_id', allow_all=False):
@@ -147,15 +157,15 @@ class AsetJenisViewSet(viewsets.ModelViewSet):
 
 
 class AsetRuanganViewSet(viewsets.ModelViewSet):
-    queryset = AsetRuangan.objects.select_related('unit').all()
+    queryset = AsetRuangan.objects.all()
     serializer_class = AsetRuanganSerializer
     permission_classes = [permissions.IsAuthenticated, IsAsetAdminOrReadOnly]
 
     def get_queryset(self):
         qs = super().get_queryset()
-        unit_id = self.request.query_params.get('unit_id')
-        if unit_id:
-            qs = qs.filter(unit_id=unit_id)
+        q = self.request.query_params.get('q')
+        if q:
+            qs = qs.filter(nama__icontains=q.strip())
         return qs
 
 
@@ -267,16 +277,11 @@ class AsetViewSet(viewsets.ModelViewSet):
         if status_aset:
             qs = qs.filter(status_aset=status_aset)
 
-        status_data = self.request.query_params.get('status_data')
-        if status_data:
-            qs = qs.filter(status_data=status_data)
+        status_data_list = _parse_csv_query_list(self.request, 'status_data')
+        if status_data_list:
+            qs = qs.filter(status_data__in=status_data_list)
 
-        status_verif_list = []
-        for raw_val in self.request.query_params.getlist('status_verifikasi'):
-            for part in raw_val.split(','):
-                cleaned = part.strip()
-                if cleaned and cleaned != 'all':
-                    status_verif_list.append(cleaned)
+        status_verif_list = _parse_csv_query_list(self.request, 'status_verifikasi')
         if status_verif_list:
             qs = qs.filter(status_verifikasi__in=status_verif_list)
 
@@ -465,9 +470,9 @@ class AsetViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=['post'])
     @transaction.atomic
     def verifikasi(self, request, pk=None):
-        if not is_aset_manager(request.user):
+        if not can_verify_aset(request.user):
             return Response(
-                {'detail': 'Hanya Admin Aset (Mas Febry / Pak Edy / Bu Nevi / Admin) yang berhak memverifikasi aset.'},
+                {'detail': 'Hanya Verifikator Aset atau Superuser yang berhak memverifikasi / menolak pengajuan aset.'},
                 status=status.HTTP_403_FORBIDDEN,
             )
         aset = self.get_object()
@@ -486,7 +491,7 @@ class AsetViewSet(viewsets.ModelViewSet):
                     status=status.HTTP_400_BAD_REQUEST,
                 )
             lantai_gedung = (request.data.get('lantai_gedung') or '').strip()
-            existing_room = AsetRuangan.objects.filter(unit=aset.unit, nama__iexact=nama_baru).first()
+            existing_room = AsetRuangan.objects.filter(nama__iexact=nama_baru).first()
             if existing_room:
                 if not existing_room.is_active:
                     existing_room.is_active = True
@@ -494,7 +499,6 @@ class AsetViewSet(viewsets.ModelViewSet):
                 aset.ruangan = existing_room
             else:
                 aset.ruangan = AsetRuangan.objects.create(
-                    unit=aset.unit,
                     nama=nama_baru,
                     lantai_gedung=lantai_gedung,
                     is_active=True,
@@ -504,11 +508,6 @@ class AsetViewSet(viewsets.ModelViewSet):
             if not room_obj:
                 return Response(
                     {'ruangan': 'Ruangan master yang dipilih tidak ditemukan.'},
-                    status=status.HTTP_400_BAD_REQUEST,
-                )
-            if room_obj.unit_id != aset.unit_id:
-                return Response(
-                    {'ruangan': 'Ruangan master harus berada pada unit yang sama dengan aset.'},
                     status=status.HTTP_400_BAD_REQUEST,
                 )
             aset.ruangan = room_obj
@@ -574,9 +573,9 @@ class AsetViewSet(viewsets.ModelViewSet):
 
     @action(detail=True, methods=['post'])
     def tolak_verifikasi(self, request, pk=None):
-        if not is_aset_manager(request.user):
+        if not can_verify_aset(request.user):
             return Response(
-                {'detail': 'Hanya Admin Aset yang berhak menolak pengajuan pendaftaran aset.'},
+                {'detail': 'Hanya Verifikator Aset atau Superuser yang berhak memverifikasi / menolak pengajuan aset.'},
                 status=status.HTTP_403_FORBIDDEN,
             )
         aset = self.get_object()
@@ -1887,9 +1886,9 @@ class AsetMutasiViewSet(viewsets.ModelViewSet):
                 | Q(aset__deskripsi__icontains=q)
                 | Q(alasan_mutasi__icontains=q)
             )
-        st = self.request.query_params.get('status')
-        if st:
-            qs = qs.filter(status=st)
+        st_list = _parse_csv_query_list(self.request, 'status')
+        if st_list:
+            qs = qs.filter(status__in=st_list)
         unit_id = self.request.query_params.get('unit_id')
         if unit_id:
             try:
@@ -2068,9 +2067,9 @@ class AsetPeminjamanViewSet(viewsets.ModelViewSet):
                 | Q(aset__deskripsi__icontains=q)
                 | Q(keperluan__icontains=q)
             )
-        st = self.request.query_params.get('status')
-        if st:
-            qs = qs.filter(status=st)
+        st_list = _parse_csv_query_list(self.request, 'status')
+        if st_list:
+            qs = qs.filter(status__in=st_list)
         tipe = self.request.query_params.get('peminjam_tipe')
         if tipe:
             qs = qs.filter(peminjam_tipe=tipe)
@@ -2296,9 +2295,9 @@ class AsetPenghapusanViewSet(viewsets.ModelViewSet):
                 | Q(nomor_sk_persetujuan__icontains=q)
                 | Q(uraian_alasan__icontains=q)
             )
-        status_param = self.request.query_params.get('status')
-        if status_param:
-            qs = qs.filter(status=status_param)
+        status_list = _parse_csv_query_list(self.request, 'status')
+        if status_list:
+            qs = qs.filter(status__in=status_list)
         alasan_param = self.request.query_params.get('alasan')
         if alasan_param:
             qs = qs.filter(alasan=alasan_param)

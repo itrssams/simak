@@ -75,7 +75,7 @@ const isDirekturUp = (u) => u?.is_superuser || ['wakil_direktur', 'direktur'].in
 const isIT = (u) => u?.is_superuser || u?.is_it;
 const isKeuangan = (u) => u?.is_superuser || u?.is_keuangan;
 const isLogistik = (u) => u?.is_superuser || u?.is_logistik || u?.view_logistik;
-const canAset = (u) => Boolean(u?.is_superuser || u?.is_aset_admin || u?.akses_aset || u?.can_handle_aset_perbaikan || isManajerUp(u) || isAsetManagerUser(u) || u?.unit);
+const canAset = (u) => Boolean(u?.is_superuser || u?.is_aset_admin || u?.is_aset_verifikator || u?.akses_aset || u?.can_handle_aset_perbaikan || isManajerUp(u) || isAsetManagerUser(u) || u?.unit);
 const isAsetAdminOnly = (u) => isAsetManagerUser(u);
 const canCatatanUtang = (u) => u?.is_superuser || u?.akses_catatan_utang;
 const canAkuntansi = (u) => Boolean(u?.is_superuser || u?.is_akuntansi || u?.is_keuangan || isManajerUp(u));

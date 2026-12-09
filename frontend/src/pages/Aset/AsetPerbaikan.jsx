@@ -11,14 +11,15 @@ import {
     Camera,
     Trash2,
     Check,
-    UserCheck,
-    ChevronDown
+    UserCheck
 } from 'lucide-react';
 import api from '../../api/axiosConfig';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
 import { SimplePagination } from '../../utils/pagination';
 import SearchableSelect from '../../components/SearchableSelect';
+import DateField from '../../components/DateField';
+import AsetMultiSelect from './AsetMultiSelect';
 import useBodyScrollLock from './useBodyScrollLock';
 import { isAsetManagerUser, canHandleAsetPerbaikanUser } from './asetPermissions';
 import resolveMediaUrl from '../../utils/resolveMediaUrl';
@@ -116,8 +117,6 @@ export default function AsetPerbaikan() {
     // Filters
     const [search, setSearch] = useState('');
     const [filterStatus, setFilterStatus] = useState([]);
-    const [statusFilterOpen, setStatusFilterOpen] = useState(false);
-    const statusFilterRef = useRef(null);
     const [filterTingkat, setFilterTingkat] = useState('');
 
     // Modal Detail Tiket
@@ -164,17 +163,6 @@ export default function AsetPerbaikan() {
     useEffect(() => {
         loadTeknisiOptions();
     }, []);
-
-    useEffect(() => {
-        if (!statusFilterOpen) return undefined;
-        const handleOutside = (event) => {
-            if (statusFilterRef.current && !statusFilterRef.current.contains(event.target)) {
-                setStatusFilterOpen(false);
-            }
-        };
-        document.addEventListener('mousedown', handleOutside);
-        return () => document.removeEventListener('mousedown', handleOutside);
-    }, [statusFilterOpen]);
 
     useEffect(() => {
         loadTickets();
@@ -371,21 +359,6 @@ export default function AsetPerbaikan() {
             )}
         </div>
     );
-
-    const toggleStatusFilter = (statusValue) => {
-        setFilterStatus(prev => (
-            prev.includes(statusValue)
-                ? prev.filter(item => item !== statusValue)
-                : [...prev, statusValue]
-        ));
-        setPage(1);
-    };
-
-    const statusFilterSummary = filterStatus.length === 0
-        ? 'Semua Status'
-        : filterStatus.length === 1
-            ? (STATUS_FILTER_OPTIONS.find(o => o.value === filterStatus[0])?.label || '1 Status')
-            : `${filterStatus.length} Status Dipilih`;
 
     const handleFotoProgressChange = (e) => {
         const file = e.target.files[0];
@@ -630,49 +603,14 @@ export default function AsetPerbaikan() {
                     />
                 </div>
 
-                <div className="aset-multiselect" ref={statusFilterRef}>
-                    <button
-                        type="button"
-                        className={`aset-multiselect-trigger ${filterStatus.length > 0 ? 'has-selection' : ''}`}
-                        onClick={() => setStatusFilterOpen(prev => !prev)}
-                        aria-expanded={statusFilterOpen}
-                    >
-                        <span className="aset-multiselect-label">{statusFilterSummary}</span>
-                        <ChevronDown size={14} className={`aset-multiselect-chevron ${statusFilterOpen ? 'open' : ''}`} />
-                    </button>
-                    {statusFilterOpen && (
-                        <div className="aset-multiselect-menu">
-                            <div className="aset-multiselect-head">
-                                <span>Filter Status (Multi-pilih)</span>
-                                {filterStatus.length > 0 && (
-                                    <button
-                                        type="button"
-                                        className="aset-multiselect-clear"
-                                        onClick={() => { setFilterStatus([]); setPage(1); }}
-                                    >
-                                        Reset
-                                    </button>
-                                )}
-                            </div>
-                            {STATUS_FILTER_OPTIONS.map(opt => {
-                                const checked = filterStatus.includes(opt.value);
-                                return (
-                                    <button
-                                        type="button"
-                                        key={opt.value}
-                                        className={`aset-multiselect-option ${checked ? 'selected' : ''}`}
-                                        onClick={() => toggleStatusFilter(opt.value)}
-                                    >
-                                        <span className={`aset-multiselect-check ${checked ? 'checked' : ''}`}>
-                                            {checked && <Check size={11} strokeWidth={3} />}
-                                        </span>
-                                        <span>{opt.label}</span>
-                                    </button>
-                                );
-                            })}
-                        </div>
-                    )}
-                </div>
+                <AsetMultiSelect
+                    options={STATUS_FILTER_OPTIONS}
+                    selected={filterStatus}
+                    onChange={(next) => { setFilterStatus(next); setPage(1); }}
+                    placeholder="Semua Status"
+                    title="Filter Status (Multi-pilih)"
+                    countLabel="Status Dipilih"
+                />
 
                 <select
                     className="aset-select"
@@ -693,7 +631,6 @@ export default function AsetPerbaikan() {
                             setSearch('');
                             setFilterStatus([]);
                             setFilterTingkat('');
-                            setStatusFilterOpen(false);
                             setPage(1);
                         }}
                     >
@@ -1195,8 +1132,7 @@ export default function AsetPerbaikan() {
                                 <RepairStepper
                                     currentStatus={selectedTicket.status_perbaikan}
                                     activeTargetStep={
-                                        selectedTicket.status_perbaikan === 'belum_mulai' ? 1 :
-                                        selectedTicket.status_perbaikan === 'inspeksi' ? 2 : 2
+                                        selectedTicket.status_perbaikan === 'belum_mulai' ? undefined : 2
                                     }
                                 />
 

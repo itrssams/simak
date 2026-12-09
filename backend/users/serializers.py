@@ -45,7 +45,7 @@ class UserSerializer(serializers.ModelSerializer):
             'role', 'role_label', 'is_driver', 'is_it', 'is_keuangan', 'is_petty_cash_cashier',
             'akses_catatan_utang', 'akses_kas_besar', 'akses_reimbursement',
             'view_petty_cash', 'view_kas_besar', 'view_logistik',
-            'is_logistik', 'is_akuntansi', 'is_sdm', 'is_aset_admin', 'akses_aset', 'unit', 'unit_nama',
+            'is_logistik', 'is_akuntansi', 'is_sdm', 'is_aset_admin', 'is_aset_verifikator', 'akses_aset', 'unit', 'unit_nama',
             'foto', 'is_active', 'is_staff', 'is_superuser', 'date_joined', 'is_approver',
             'aset_accessible_unit_ids', 'can_handle_aset_perbaikan',
         ]
@@ -80,7 +80,7 @@ class UserInputSerializer(serializers.ModelSerializer):
             'role', 'is_driver', 'is_it', 'is_keuangan', 'is_petty_cash_cashier',
             'akses_catatan_utang', 'akses_kas_besar', 'akses_reimbursement',
             'view_petty_cash', 'view_kas_besar', 'view_logistik',
-            'is_logistik', 'is_akuntansi', 'is_sdm', 'is_aset_admin', 'akses_aset', 'unit', 'is_active', 'password', 'foto',
+            'is_logistik', 'is_akuntansi', 'is_sdm', 'is_aset_admin', 'is_aset_verifikator', 'akses_aset', 'unit', 'is_active', 'password', 'foto',
         ]
 
     def create(self, validated_data):

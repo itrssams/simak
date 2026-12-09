@@ -35,9 +35,9 @@ class AsetJenisAdmin(admin.ModelAdmin):
 
 @admin.register(AsetRuangan)
 class AsetRuanganAdmin(admin.ModelAdmin):
-    list_display = ('nama', 'unit', 'lantai_gedung', 'is_active')
-    list_filter = ('unit', 'is_active')
-    search_fields = ('nama', 'unit__nama')
+    list_display = ('nama', 'lantai_gedung', 'is_active')
+    list_filter = ('is_active',)
+    search_fields = ('nama', 'lantai_gedung')
 
 
 @admin.register(Aset)
