@@ -121,7 +121,10 @@ class PermintaanSerializer(serializers.ModelSerializer):
             return False
         if not self._has_approver_permission(self.context.get('request')):
             return False
-        return any(pi.status == PermintaanItem.STATUS_SEDANG_DIAJUKAN for pi in obj.items.all())
+        return any(
+            pi.status in (PermintaanItem.STATUS_SEDANG_DIAJUKAN, PermintaanItem.STATUS_MENUNGGU)
+            for pi in obj.items.all()
+        )
 
     def get_can_issue(self, obj):
         # Bisa diserahkan bila DISETUJUI atau PROSES_SEBAGIAN dan masih ada item DISETUJUI dengan sisa > 0

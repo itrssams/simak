@@ -101,6 +101,12 @@ export default function GudangPengeluaran({ heroActionsTarget = null }) {
     const [closeItemAlasan, setCloseItemAlasan] = useState('');
     const [closeItemSubmitting, setCloseItemSubmitting] = useState(false);
 
+    // Modal: Batalkan ACC / Batal Setujui Item (DISETUJUI sebelum diserahkan penuh)
+    const [cancelAccTarget, setCancelAccTarget] = useState(null);
+    const [cancelAccAction, setCancelAccAction] = useState('TUTUP');
+    const [cancelAccAlasan, setCancelAccAlasan] = useState('');
+    const [cancelAccSubmitting, setCancelAccSubmitting] = useState(false);
+
     // Modal: Tolak Permintaan (Kasi)
     const [showRejectModal, setShowRejectModal] = useState(false);
     const [rejectTargetReq, setRejectTargetReq] = useState(null);
@@ -265,7 +271,10 @@ export default function GudangPengeluaran({ heroActionsTarget = null }) {
             })
             .map(it => {
                 const targetQty = Number(it.qty_disetujui);
-                const remaining = Math.max(0, targetQty - Number(it.qty_dikeluarkan || 0));
+                const issuedBefore = Number(it.qty_dikeluarkan || 0);
+                const remaining = Math.max(0, targetQty - issuedBefore);
+                const stokAvail = Number(it.stok_tersedia ?? (barangList.find(b => b.id === it.barang)?.stok_saat_ini || 0));
+                const suggestedQty = stokAvail < remaining ? Math.max(0, stokAvail) : remaining;
                 return {
                     permintaan_item: it.id,
                     barang_id: it.barang,
@@ -273,7 +282,12 @@ export default function GudangPengeluaran({ heroActionsTarget = null }) {
                     barang_kode: it.barang_kode,
                     satuan: it.satuan || it.satuan_dasar_kode || 'PCS',
                     qty_disetujui: targetQty,
-                    qty_serah: remaining,
+                    qty_dikeluarkan: issuedBefore,
+                    sisa_jatah: remaining,
+                    stok_tersedia: stokAvail,
+                    qty_serah: suggestedQty,
+                    sisa_action: suggestedQty < remaining ? 'TUTUP' : 'SISAKAN',
+                    alasan_sisa: '',
                     keterangan: it.keterangan || ''
                 };
             });
@@ -284,19 +298,66 @@ export default function GudangPengeluaran({ heroActionsTarget = null }) {
 
     const handleSerahItemQtyChange = (idx, val) => {
         const next = [...serahItems];
-        next[idx].qty_serah = val;
+        const item = { ...next[idx], qty_serah: val };
+        const numQty = val === '' ? 0 : Number(val);
+        if (!Number.isNaN(numQty) && numQty < item.sisa_jatah) {
+            if (item.sisa_action === 'SISAKAN') {
+                item.sisa_action = 'TUTUP';
+            }
+            if (item.sisa_action === 'KEMBALIKAN_MENUNGGU' && (numQty > 0 || item.qty_dikeluarkan > 0)) {
+                item.sisa_action = 'TUTUP';
+            }
+        } else if (!Number.isNaN(numQty) && numQty >= item.sisa_jatah) {
+            item.sisa_action = 'SISAKAN';
+        }
+        next[idx] = item;
         setSerahItems(next);
+    };
+
+    const handleSerahItemSisaActionChange = (idx, action) => {
+        const next = [...serahItems];
+        next[idx] = { ...next[idx], sisa_action: action };
+        setSerahItems(next);
+    };
+
+    const handleSerahSesuaikanStok = () => {
+        setSerahItems(prev => prev.map(it => {
+            const nextQty = Math.min(it.sisa_jatah, Math.max(0, it.stok_tersedia));
+            return {
+                ...it,
+                qty_serah: nextQty,
+                sisa_action: nextQty < it.sisa_jatah ? (it.sisa_action === 'SISAKAN' ? 'TUTUP' : it.sisa_action) : 'SISAKAN',
+            };
+        }));
     };
 
     const handleExecuteSerahkan = async (e) => {
         e.preventDefault();
-        if (!serahPenerima.trim()) {
+        for (const it of serahItems) {
+            const q = Number(it.qty_serah === '' ? 0 : it.qty_serah);
+            if (Number.isNaN(q) || q < 0) {
+                toast.error(`Kuantitas serah untuk '${it.barang_nama}' tidak boleh negatif.`);
+                return;
+            }
+            if (q > it.sisa_jatah) {
+                toast.error(`Kuantitas serah untuk '${it.barang_nama}' (${q}) melebihi sisa jatah ACC (${it.sisa_jatah}).`);
+                return;
+            }
+            if (q > it.stok_tersedia) {
+                toast.error(`Kuantitas serah untuk '${it.barang_nama}' (${q}) melebihi stok gudang saat ini (${it.stok_tersedia}). Isi 0 atau sesuaikan dengan stok.`);
+                return;
+            }
+        }
+
+        const issuedItems = serahItems.filter(it => Number(it.qty_serah || 0) > 0);
+        const adjustedItems = serahItems.filter(it => Number(it.qty_serah || 0) < it.sisa_jatah && it.sisa_action !== 'SISAKAN');
+
+        if (issuedItems.length > 0 && !serahPenerima.trim()) {
             toast.error('Nama petugas penerima fisik dari unit ruangan wajib diisi.');
             return;
         }
-        const validItems = serahItems.filter(it => Number(it.qty_serah) > 0);
-        if (!validItems.length) {
-            toast.error('Minimal satu item harus diserahkan dengan kuantitas > 0.');
+        if (issuedItems.length === 0 && adjustedItems.length === 0) {
+            toast.error('Isi minimal satu item dengan Qty > 0 atau tutup/alihkan sisa item yang stoknya kurang.');
             return;
         }
 
@@ -306,23 +367,31 @@ export default function GudangPengeluaran({ heroActionsTarget = null }) {
                 penerima_nama: serahPenerima.trim(),
                 tanggal: serahTanggal,
                 catatan: serahCatatan.trim(),
-                items: validItems.map(it => ({
-                    barang: it.barang_id,
-                    permintaan_item: it.permintaan_item,
-                    qty: it.qty_serah,
-                    satuan: it.satuan,
-                    keterangan: it.keterangan
-                }))
+                items: serahItems.map(it => {
+                    const q = Number(it.qty_serah === '' ? 0 : it.qty_serah);
+                    const action = q < it.sisa_jatah ? it.sisa_action : 'SISAKAN';
+                    return {
+                        barang: it.barang_id,
+                        permintaan_item: it.permintaan_item,
+                        qty: q,
+                        satuan: it.satuan,
+                        keterangan: it.keterangan,
+                        sisa_action: action,
+                        alasan_sisa: q < it.sisa_jatah && action !== 'SISAKAN'
+                            ? (it.alasan_sisa || 'Stok gudang tidak mencukupi saat penyerahan fisik')
+                            : '',
+                    };
+                })
             });
 
-            toast.success(res.data?.message || 'Barang berhasil diserahkan! Stok gudang telah terpotong.');
+            toast.success(res.data?.message || 'Penyerahan barang berhasil diproses.');
             setShowSerahkanModal(false);
             setShowDetailReqModal(false);
             setSelectedReq(null);
             await fetchPermintaan();
             await fetchPengeluaran();
 
-            // Auto-print receipt if bon id returned
+            // Auto-print receipt only if a Bon OUT was issued (>0 qty handed over)
             if (res.data?.pengeluaran_id) {
                 try {
                     const outRes = await api.get(`/gudang/pengeluaran/${res.data.pengeluaran_id}/`);
@@ -466,24 +535,24 @@ export default function GudangPengeluaran({ heroActionsTarget = null }) {
         }
     };
 
-    // Open Verifikasi Susulan Modal (Item SEDANG_DIAJUKAN setelah stok masuk)
+    // Open Verifikasi Susulan Modal (Item SEDANG_DIAJUKAN / MENUNGGU setelah stok masuk / batal ACC)
     const handleOpenFollowupModal = (req) => {
         setFollowupTargetReq(req);
         const pendingItems = (req.items || [])
-            .filter(it => it.status === 'SEDANG_DIAJUKAN')
+            .filter(it => it.status === 'SEDANG_DIAJUKAN' || it.status === 'MENUNGGU')
             .map(it => {
                 const stok = Number(it.stok_tersedia || 0);
-                const minta = Number(it.qty_minta || 0);
+                const mintaSisa = Math.max(0, Number(it.qty_minta || 0) - Number(it.qty_dikeluarkan || 0));
                 return {
                     id: it.id,
                     barang_id: it.barang,
                     barang_nama: it.barang_nama,
                     barang_kode: it.barang_kode,
                     satuan: it.satuan || it.satuan_dasar_kode || 'PCS',
-                    qty_minta: minta,
+                    qty_minta: mintaSisa,
                     stok_tersedia: stok,
                     keputusan: stok > 0 ? 'SETUJUI' : 'AJUKAN',
-                    qty_disetujui: stok > 0 ? Math.min(minta, stok) : 0,
+                    qty_disetujui: stok > 0 ? Math.min(mintaSisa, stok) : 0,
                     alasan_tolak: '',
                     concurrent_active_requests: it.concurrent_active_requests || [],
                 };
@@ -574,6 +643,38 @@ export default function GudangPengeluaran({ heroActionsTarget = null }) {
             toast.error(err.response?.data?.error || err.message || 'Gagal menutup item pengadaan.');
         } finally {
             setCloseItemSubmitting(false);
+        }
+    };
+
+    // Batalkan ACC / Batal Setujui Item Tunggal (DISETUJUI sebelum diserahkan penuh)
+    const handleOpenCancelAccModal = (req, item) => {
+        setCancelAccTarget({ req, item });
+        const issued = Number(item.qty_dikeluarkan || 0);
+        const stok = Number(item.stok_tersedia || 0);
+        setCancelAccAction(stok <= 0 ? 'PENGADAAN' : (issued > 0 ? 'TUTUP' : 'TUTUP'));
+        setCancelAccAlasan('');
+    };
+
+    const handleExecuteCancelAcc = async (e) => {
+        e.preventDefault();
+        if (!cancelAccTarget) return;
+        setCancelAccSubmitting(true);
+        try {
+            const res = await api.post(`/gudang/permintaan/${cancelAccTarget.req.id}/cancel-item-approval/`, {
+                item_id: cancelAccTarget.item.id,
+                action: cancelAccAction,
+                alasan: cancelAccAlasan.trim() || 'Persetujuan dibatalkan karena stok fisik tidak mencukupi',
+            });
+            toast.success(`Persetujuan item '${cancelAccTarget.item.barang_nama}' berhasil diperbarui.`);
+            if (selectedReq && selectedReq.id === cancelAccTarget.req.id && res.data) {
+                setSelectedReq(res.data);
+            }
+            setCancelAccTarget(null);
+            fetchPermintaan();
+        } catch (err) {
+            toast.error(err.response?.data?.error || err.message || 'Gagal membatalkan persetujuan item.');
+        } finally {
+            setCancelAccSubmitting(false);
         }
     };
 
@@ -1450,8 +1551,12 @@ export default function GudangPengeluaran({ heroActionsTarget = null }) {
 
             {/* MODAL: PENYERAHAN BARANG FISIK (DONE OLEH LOGISTIK) */}
             {showSerahkanModal && serahkanTargetReq && createPortal(
+                (() => {
+                    const hasPositiveSerah = serahItems.some(it => Number(it.qty_serah || 0) > 0);
+                    const hasShortage = serahItems.some(it => it.stok_tersedia < it.sisa_jatah);
+                    return (
                 <div className="gdg-modal-backdrop" onClick={() => !serahSubmitting && setShowSerahkanModal(false)}>
-                    <div className="gdg-modal gdg-po-modal-wide" style={{ maxWidth: '820px' }} onClick={(e) => e.stopPropagation()}>
+                    <div className="gdg-modal gdg-po-modal-wide" style={{ maxWidth: '980px' }} onClick={(e) => e.stopPropagation()}>
                         <div className="gdg-modal-head">
                             <div className="gdg-modal-header-text">
                                 <h3>Serah Terima Fisik Barang (Done)</h3>
@@ -1500,18 +1605,22 @@ export default function GudangPengeluaran({ heroActionsTarget = null }) {
                                 <div className="gdg-form-row">
                                     <div className="gdg-form-group">
                                         <div className="gdg-form-label-row">
-                                            <label>Nama Petugas Penerima Fisik (Ruangan) *</label>
+                                            <label>
+                                                Nama Petugas Penerima Fisik (Ruangan) {hasPositiveSerah ? '*' : '(Opsional · 0 diserahkan)'}
+                                            </label>
                                         </div>
                                         <input
                                             type="text"
-                                            placeholder="Contoh: Ns. Siti Rahma (Perawat IGD)"
+                                            placeholder={hasPositiveSerah ? 'Contoh: Ns. Siti Rahma (Perawat IGD)' : 'Opsional jika semua item diserahkan 0'}
                                             value={serahPenerima}
                                             onChange={(e) => setSerahPenerima(e.target.value)}
-                                            required
+                                            required={hasPositiveSerah}
                                             autoFocus
                                         />
                                         <small className="gdg-grn-hint">
-                                            Nama perawat/staf unit ruangan yang mengambil fisik barang di loket gudang.
+                                            {hasPositiveSerah
+                                                ? 'Nama perawat/staf unit ruangan yang mengambil fisik barang di loket gudang.'
+                                                : 'Karena tidak ada fisik barang keluar (semua 0), nama penerima boleh dikosongkan dan Bon OUT tidak diterbitkan.'}
                                         </small>
                                     </div>
                                     <div className="gdg-form-group">
@@ -1520,61 +1629,163 @@ export default function GudangPengeluaran({ heroActionsTarget = null }) {
                                         </div>
                                         <input
                                             type="text"
-                                            placeholder="Misal: Penyerahan rutin amprahan mingguan"
+                                            placeholder="Misal: Penyerahan rutin / stok gudang kurang"
                                             value={serahCatatan}
                                             onChange={(e) => setSerahCatatan(e.target.value)}
                                         />
                                     </div>
                                 </div>
 
+                                {hasShortage && (
+                                    <div className="gdg-out-banner warning">
+                                        <AlertCircle size={15} style={{ flexShrink: 0 }} />
+                                        <span>
+                                            <strong>Perhatian Stok Kurang:</strong> Beberapa item memiliki stok gudang lebih kecil dari jatah ACC. Kuantitas serah otomatis disesuaikan (boleh diisi <strong>0</strong>) dan Anda dapat memilih tindak lanjut untuk sisa yang tidak diserahkan.
+                                        </span>
+                                    </div>
+                                )}
+
                                 <div className="gdg-detail-divider">
                                     <div className="gdg-po-items-head">
                                         <span className="gdg-detail-section-title">Rincian Fisik Barang yang Diserahkan</span>
-                                        <span className="gdg-po-section-meta">Kuantitas terisi otomatis sesuai persetujuan</span>
+                                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                                            {hasShortage && (
+                                                <button
+                                                    type="button"
+                                                    className="gdg-btn-stripe secondary"
+                                                    style={{ height: '28px', padding: '0 10px', fontSize: '11.5px' }}
+                                                    onClick={handleSerahSesuaikanStok}
+                                                >
+                                                    Sesuaikan Semua ke Stok
+                                                </button>
+                                            )}
+                                            <span className="gdg-po-section-meta">Boleh isi 0 bila stok kosong/batal</span>
+                                        </div>
                                     </div>
                                     <div className="gdg-table-wrap gdg-table-borderless">
                                         <table className="gdg-table gdg-table-stripe">
                                             <thead>
                                                 <tr>
-                                                    <th>Kode</th>
-                                                    <th>Nama Barang</th>
-                                                    <th style={{ textAlign: 'right' }}>Disetujui</th>
-                                                    <th style={{ textAlign: 'right', width: '130px' }}>Qty Diserahkan *</th>
-                                                    <th>Satuan</th>
+                                                    <th>Barang</th>
+                                                    <th style={{ textAlign: 'right' }}>Sisa Jatah ACC</th>
+                                                    <th style={{ textAlign: 'right' }}>Stok Gudang</th>
+                                                    <th style={{ textAlign: 'right', width: '215px' }}>Qty Diserahkan *</th>
+                                                    <th style={{ width: '220px' }}>Tindak Lanjut Sisa</th>
                                                 </tr>
                                             </thead>
                                             <tbody>
-                                                {serahItems.map((item, idx) => (
-                                                    <tr key={idx}>
-                                                        <td className="gdg-code-cell">{item.barang_kode}</td>
-                                                        <td className="gdg-po-vendor-name">{item.barang_nama}</td>
+                                                {serahItems.map((item, idx) => {
+                                                    const numSerah = Number(item.qty_serah === '' ? 0 : item.qty_serah);
+                                                    const maxAllowed = Math.min(item.sisa_jatah, Math.max(0, item.stok_tersedia));
+                                                    const isZero = !Number.isNaN(numSerah) && numSerah === 0;
+                                                    const isMaxed = !Number.isNaN(numSerah) && maxAllowed > 0 && numSerah === maxAllowed;
+                                                    const isUnderIssued = !Number.isNaN(numSerah) && numSerah < item.sisa_jatah;
+                                                    const isOverStock = !Number.isNaN(numSerah) && numSerah > item.stok_tersedia;
+                                                    const isOverAcc = !Number.isNaN(numSerah) && numSerah > item.sisa_jatah;
+                                                    const isLowStock = item.stok_tersedia < item.sisa_jatah;
+                                                    return (
+                                                    <tr key={item.permintaan_item || idx}>
+                                                        <td>
+                                                            <div className="gdg-po-vendor-name">{item.barang_nama}</div>
+                                                            <span className="gdg-code-cell" style={{ fontSize: '11px' }}>{item.barang_kode}</span>
+                                                            {isLowStock && (
+                                                                <span style={{ display: 'block', fontSize: '11px', color: '#f59e0b', marginTop: '2px' }}>
+                                                                    Stok saat ini hanya {item.stok_tersedia.toLocaleString('id-ID')} {item.satuan}
+                                                                </span>
+                                                            )}
+                                                        </td>
                                                         <td className="gdg-num-cell gdg-po-meta-cell" style={{ textAlign: 'right', fontWeight: 600 }}>
-                                                            {Number(item.qty_disetujui).toLocaleString('id-ID')}
+                                                            <div>{Number(item.sisa_jatah).toLocaleString('id-ID')} {item.satuan}</div>
+                                                            {item.qty_dikeluarkan > 0 && (
+                                                                <small style={{ fontWeight: 400, opacity: 0.75 }}>
+                                                                    (ACC {item.qty_disetujui.toLocaleString('id-ID')}, keluar {item.qty_dikeluarkan.toLocaleString('id-ID')})
+                                                                </small>
+                                                            )}
+                                                        </td>
+                                                        <td
+                                                            className="gdg-num-cell"
+                                                            style={{
+                                                                textAlign: 'right',
+                                                                fontWeight: 600,
+                                                                color: isLowStock ? '#f43f5e' : 'var(--gdg-text)'
+                                                            }}
+                                                        >
+                                                            {Number(item.stok_tersedia).toLocaleString('id-ID')} {item.satuan}
                                                         </td>
                                                         <td style={{ textAlign: 'right' }}>
-                                                            <input
-                                                                type="number"
-                                                                min="0.001"
-                                                                step="any"
-                                                                value={item.qty_serah}
-                                                                onChange={(e) => handleSerahItemQtyChange(idx, e.target.value)}
-                                                                required
-                                                                className="gdg-inline-input gdg-num-cell"
-                                                                style={{ width: '100%', textAlign: 'right', fontWeight: 600, height: '34px' }}
-                                                            />
+                                                            <div className="gdg-serah-qty-wrap">
+                                                                <input
+                                                                    type="number"
+                                                                    min="0"
+                                                                    max={item.sisa_jatah}
+                                                                    step="any"
+                                                                    value={item.qty_serah}
+                                                                    onChange={(e) => handleSerahItemQtyChange(idx, e.target.value)}
+                                                                    required
+                                                                    className={`gdg-inline-input gdg-num-cell gdg-serah-qty-input${(isOverStock || isOverAcc) ? ' is-error' : ''}${isZero ? ' is-zero' : ''}`}
+                                                                />
+                                                                <div className="gdg-decision-group gdg-serah-preset-group" role="group" aria-label={`Preset kuantitas ${item.barang_nama}`}>
+                                                                    <button
+                                                                        type="button"
+                                                                        className={`gdg-decision-btn setuju${isMaxed ? ' active' : ''}`}
+                                                                        disabled={maxAllowed <= 0}
+                                                                        title={`Isi penuh sesuai batas stok/ACC (${maxAllowed.toLocaleString('id-ID')} ${item.satuan})`}
+                                                                        onClick={() => handleSerahItemQtyChange(idx, maxAllowed)}
+                                                                    >
+                                                                        Maks
+                                                                    </button>
+                                                                    <button
+                                                                        type="button"
+                                                                        className={`gdg-decision-btn tolak${isZero ? ' active' : ''}`}
+                                                                        title="Set kuantitas diserahkan ke 0 (tidak diserahkan)"
+                                                                        onClick={() => handleSerahItemQtyChange(idx, 0)}
+                                                                    >
+                                                                        Set 0
+                                                                    </button>
+                                                                </div>
+                                                            </div>
+                                                            {isOverStock && <small style={{ display: 'block', color: '#f43f5e', fontSize: '10.5px', marginTop: '3px' }}>Melebihi stok!</small>}
+                                                            {isOverAcc && !isOverStock && <small style={{ display: 'block', color: '#f43f5e', fontSize: '10.5px', marginTop: '3px' }}>Melebihi jatah ACC!</small>}
                                                         </td>
-                                                        <td className="gdg-po-meta-cell">{item.satuan}</td>
+                                                        <td>
+                                                            {isUnderIssued ? (
+                                                                <select
+                                                                    value={item.sisa_action}
+                                                                    onChange={(e) => handleSerahItemSisaActionChange(idx, e.target.value)}
+                                                                    className="gdg-inline-input"
+                                                                    style={{ width: '100%', height: '34px', fontSize: '12px' }}
+                                                                >
+                                                                    <option value="TUTUP">Tutup / Batalkan Sisa</option>
+                                                                    <option value="PENGADAAN">Alihkan ke Pengadaan</option>
+                                                                    {numSerah === 0 && item.qty_dikeluarkan === 0 && (
+                                                                        <option value="KEMBALIKAN_MENUNGGU">Kembalikan ke Menunggu ACC</option>
+                                                                    )}
+                                                                    <option value="SISAKAN">Sisakan (Ambil Menyusul)</option>
+                                                                </select>
+                                                            ) : (
+                                                                <span style={{ fontSize: '12px', color: '#10b981', fontWeight: 500 }}>Penuh sesuai ACC</span>
+                                                            )}
+                                                        </td>
                                                     </tr>
-                                                ))}
+                                                    );
+                                                })}
                                             </tbody>
                                         </table>
                                     </div>
                                 </div>
 
-                                <div className="gdg-out-banner success">
+                                <div className={`gdg-out-banner ${hasPositiveSerah ? 'success' : 'warning'}`}>
                                     <CheckCircle2 size={15} style={{ flexShrink: 0 }} />
                                     <span>
-                                        Mengonfirmasi penyerahan ini akan otomatis menerbitkan <strong>Bon Pengeluaran</strong>, memotong <strong>kartu stok gudang</strong>, dan mengubah status permohonan menjadi <strong>SELESAI</strong>.
+                                        {hasPositiveSerah ? (
+                                            <>
+                                                Barang dengan Qty &gt; 0 akan otomatis menerbitkan <strong>Bon Pengeluaran</strong> dan memotong <strong>kartu stok gudang</strong>. Item 0 atau parsial yang ditutup sisa tidak akan menggantung.
+                                            </>
+                                        ) : (
+                                            <>
+                                                Tidak ada barang fisik yang diserahkan (total Qty 0). Sistem <strong>tidak menerbitkan Bon Pengeluaran</strong> dan hanya memperbarui status item sesuai tindak lanjut sisa yang dipilih.
+                                            </>
+                                        )}
                                     </span>
                                 </div>
                             </div>
@@ -1583,14 +1794,26 @@ export default function GudangPengeluaran({ heroActionsTarget = null }) {
                                 <button type="button" className="gdg-btn-stripe secondary" onClick={() => setShowSerahkanModal(false)} disabled={serahSubmitting}>
                                     Batal
                                 </button>
-                                <button type="submit" className="gdg-btn-stripe success" disabled={serahSubmitting}>
+                                <button
+                                    type="submit"
+                                    className={`gdg-btn-stripe ${hasPositiveSerah ? 'success' : 'primary'}`}
+                                    disabled={serahSubmitting}
+                                >
                                     <CheckCircle2 size={14} />
-                                    <span>{serahSubmitting ? 'Memproses Penyerahan...' : 'Konfirmasi Penyerahan & Selesai (Done)'}</span>
+                                    <span>
+                                        {serahSubmitting
+                                            ? 'Memproses...'
+                                            : (hasPositiveSerah
+                                                ? 'Konfirmasi Penyerahan & Selesai (Done)'
+                                                : 'Simpan Penyesuaian (0 Diserahkan)')}
+                                    </span>
                                 </button>
                             </div>
                         </form>
                     </div>
-                </div>,
+                </div>
+                    );
+                })(),
                 document.body
             )}
 
@@ -1822,7 +2045,7 @@ export default function GudangPengeluaran({ heroActionsTarget = null }) {
                                                     itemStatus === 'DISETUJUI' ? 'Siap Diambil' :
                                                     itemStatus === 'SELESAI' ? 'Sudah Diserahkan' :
                                                     itemStatus === 'DITOLAK' ? 'Ditolak' :
-                                                    itemStatus === 'BATAL_PENGADAAN' ? 'Pengadaan Ditutup' : 'Menunggu ACC'
+                                                    itemStatus === 'BATAL_PENGADAAN' ? 'Ditutup / Dibatalkan' : 'Menunggu ACC'
                                                 );
 
                                             return (
@@ -1878,6 +2101,17 @@ export default function GudangPengeluaran({ heroActionsTarget = null }) {
                                                     </td>
                                                     {hasLogistikAccess && (
                                                         <td style={{ textAlign: 'right' }}>
+                                                            {itemStatus === 'DISETUJUI' && (Number(it.qty_disetujui || 0) - Number(it.qty_dikeluarkan || 0)) > 0 && (
+                                                                <button
+                                                                    type="button"
+                                                                    className="gdg-btn-stripe danger"
+                                                                    style={{ height: '26px', padding: '0 8px', fontSize: '11px' }}
+                                                                    onClick={() => handleOpenCancelAccModal(selectedReq, it)}
+                                                                    title="Batalkan persetujuan (ACC) item ini jika stok kurang atau batal diambil"
+                                                                >
+                                                                    Batalkan ACC
+                                                                </button>
+                                                            )}
                                                             {itemStatus === 'SEDANG_DIAJUKAN' && (
                                                                 <button
                                                                     type="button"
@@ -2490,6 +2724,94 @@ export default function GudangPengeluaran({ heroActionsTarget = null }) {
                                 </button>
                                 <button type="submit" className="gdg-btn-stripe danger" disabled={closeItemSubmitting}>
                                     {closeItemSubmitting ? 'Menutup...' : 'Tutup Pengadaan Item'}
+                                </button>
+                            </div>
+                        </form>
+                    </div>
+                </div>,
+                document.body
+            )}
+
+            {/* MODAL: BATALKAN ACC / BATAL SETUJUI ITEM TUNGGAL */}
+            {cancelAccTarget && createPortal(
+                <div className="gdg-modal-backdrop" onClick={() => !cancelAccSubmitting && setCancelAccTarget(null)}>
+                    <div className="gdg-modal" style={{ maxWidth: '520px' }} onClick={(e) => e.stopPropagation()}>
+                        <div className="gdg-modal-head">
+                            <div className="gdg-modal-header-text">
+                                <h3>Batalkan Persetujuan (ACC) Item</h3>
+                                <p>{cancelAccTarget.req.nomor} · {cancelAccTarget.item.barang_nama}</p>
+                            </div>
+                            <button type="button" className="gdg-brg-icon-btn" onClick={() => !cancelAccSubmitting && setCancelAccTarget(null)}>
+                                <X size={16} />
+                            </button>
+                        </div>
+                        <form onSubmit={handleExecuteCancelAcc}>
+                            <div className="gdg-modal-body" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                                <div className="gdg-modal-meta-strip">
+                                    <div className="gdg-modal-meta-cell">
+                                        <span className="gdg-modal-meta-label">Qty Disetujui</span>
+                                        <span className="gdg-modal-meta-value gdg-num-cell">
+                                            {Number(cancelAccTarget.item.qty_disetujui || 0).toLocaleString('id-ID')} {cancelAccTarget.item.satuan}
+                                        </span>
+                                    </div>
+                                    <div className="gdg-modal-meta-cell">
+                                        <span className="gdg-modal-meta-label">Sudah Diserahkan</span>
+                                        <span className="gdg-modal-meta-value gdg-num-cell">
+                                            {Number(cancelAccTarget.item.qty_dikeluarkan || 0).toLocaleString('id-ID')} {cancelAccTarget.item.satuan}
+                                        </span>
+                                    </div>
+                                    <div className="gdg-modal-meta-cell">
+                                        <span className="gdg-modal-meta-label">Stok Gudang Kini</span>
+                                        <span
+                                            className="gdg-modal-meta-value gdg-num-cell"
+                                            style={{ color: Number(cancelAccTarget.item.stok_tersedia || 0) <= 0 ? '#f43f5e' : '#10b981' }}
+                                        >
+                                            {Number(cancelAccTarget.item.stok_tersedia || 0).toLocaleString('id-ID')} {cancelAccTarget.item.satuan}
+                                        </span>
+                                    </div>
+                                </div>
+
+                                <div className="gdg-form-group" style={{ margin: 0 }}>
+                                    <label>Tindak Lanjut Sisa Item Ini *</label>
+                                    <select
+                                        value={cancelAccAction}
+                                        onChange={(e) => setCancelAccAction(e.target.value)}
+                                        className="gdg-inline-input"
+                                        style={{ width: '100%', height: '38px' }}
+                                    >
+                                        <option value="TUTUP">Batalkan / Tutup Sisa (Tidak Jadi Diserahkan)</option>
+                                        <option value="PENGADAAN">Alihkan ke Antrean Pengadaan (Menunggu Stok)</option>
+                                        {Number(cancelAccTarget.item.qty_dikeluarkan || 0) === 0 && (
+                                            <option value="KEMBALIKAN_MENUNGGU">Kembalikan ke Menunggu ACC (Verifikasi Ulang)</option>
+                                        )}
+                                    </select>
+                                    <small className="gdg-grn-hint">
+                                        {cancelAccAction === 'TUTUP'
+                                            ? 'Sisa yang belum diserahkan ditutup sehingga item/dokumen tidak lagi menggantung siap serah.'
+                                            : cancelAccAction === 'PENGADAAN'
+                                                ? 'Item masuk ke daftar tunggu pengadaan dan siap di-ACC susulan setelah stok masuk.'
+                                                : 'Status item kembali Menunggu ACC agar Koordinator dapat menentukan kuantitas persetujuan baru.'}
+                                    </small>
+                                </div>
+
+                                <div className="gdg-form-group" style={{ margin: 0 }}>
+                                    <label>Alasan / Keterangan (Opsional)</label>
+                                    <input
+                                        type="text"
+                                        placeholder="Contoh: Stok gudang ternyata kosong / kurang"
+                                        value={cancelAccAlasan}
+                                        onChange={(e) => setCancelAccAlasan(e.target.value)}
+                                        autoFocus
+                                    />
+                                </div>
+                            </div>
+                            <div className="gdg-modal-foot">
+                                <button type="button" className="gdg-btn-stripe secondary" onClick={() => setCancelAccTarget(null)} disabled={cancelAccSubmitting}>
+                                    Kembali
+                                </button>
+                                <button type="submit" className="gdg-btn-stripe danger" disabled={cancelAccSubmitting}>
+                                    <Ban size={14} />
+                                    <span>{cancelAccSubmitting ? 'Memproses...' : 'Batalkan ACC Item'}</span>
                                 </button>
                             </div>
                         </form>

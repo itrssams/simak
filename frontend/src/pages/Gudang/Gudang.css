@@ -5264,3 +5264,42 @@
     font-size: 13.5px;
     font-weight: 600;
 }
+
+/* ── Serah Terima Fisik: Qty Diserahkan + Segmented Maks / Set 0 ── */
+.gdg-serah-qty-wrap {
+    display: inline-flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
+}
+
+.gdg-serah-qty-input {
+    width: 74px !important;
+    height: 34px !important;
+    min-height: 34px !important;
+    padding: 0 10px !important;
+    text-align: right;
+    font-weight: 600;
+    font-size: 13px;
+    border-radius: 6px;
+}
+
+.gdg-serah-qty-input.is-error {
+    border-color: #f43f5e !important;
+    color: #f43f5e !important;
+}
+
+.gdg-serah-qty-input.is-zero {
+    color: var(--gdg-muted) !important;
+}
+
+.gdg-serah-preset-group {
+    height: 34px;
+    flex-shrink: 0;
+}
+
+.gdg-serah-preset-group .gdg-decision-btn {
+    height: 28px;
+    padding: 0 9px;
+    font-size: 11.5px;
+}

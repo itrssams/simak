@@ -296,6 +296,39 @@ class PermintaanViewSet(viewsets.ModelViewSet):
         except ValidationError as e:
             return Response({'error': str(e.message if hasattr(e, 'message') else e)}, status=status.HTTP_400_BAD_REQUEST)
 
+    @action(detail=True, methods=['post'], url_path='cancel-item-approval')
+    def cancel_item_approval(self, request, pk=None):
+        """
+        Membatalkan persetujuan (ACC) satu item berstatus DISETUJUI yang belum diserahkan penuh
+        (misal stok gudang kurang setelah ACC atau batal diserahkan).
+        """
+        permintaan = self.get_object()
+        if not _is_logistik_operator(request.user):
+            return Response(
+                {'error': 'Hanya petugas logistik atau administrator yang berwenang membatalkan persetujuan item.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        item_id = request.data.get('item_id') or request.data.get('id')
+        action_type = str(request.data.get('action') or 'TUTUP').strip().upper()
+        alasan = str(request.data.get('alasan') or '').strip()
+        if not item_id:
+            return Response({'error': 'ID item wajib dikirimkan.'}, status=status.HTTP_400_BAD_REQUEST)
+        try:
+            permintaan = DistributionService.cancel_item_approval(
+                permintaan,
+                item_id=int(item_id),
+                user=request.user,
+                action=action_type,
+                alasan=alasan,
+            )
+            permintaan = self.get_queryset().get(pk=permintaan.pk)
+            return Response(self.get_serializer(permintaan).data)
+        except (ValueError, TypeError):
+            return Response({'error': 'Format item_id tidak valid.'}, status=status.HTTP_400_BAD_REQUEST)
+        except ValidationError as e:
+            return Response({'error': str(e.message if hasattr(e, 'message') else e)}, status=status.HTTP_400_BAD_REQUEST)
+
     @action(detail=False, methods=['get'], url_path='procurement-alerts')
     def procurement_alerts(self, request):
         """
@@ -398,123 +431,43 @@ class PermintaanViewSet(viewsets.ModelViewSet):
     def serahkan(self, request, pk=None):
         """
         Tahap 3: Penyerahan fisik oleh petugas logistik.
-        Permintaan yang telah DISETUJUI atau PROSES_SEBAGIAN diserahkan ke perawat/petugas unit:
-        - Mencatat nama penerima fisik (wajib)
-        - Menerbitkan Bon Pengeluaran (OUT) untuk item yang berstatus DISETUJUI (qty_disetujui > qty_dikeluarkan)
-        - Memotong kartu stok gudang secara otomatis
-        - Menyinkronkan status Permintaan (tetap PROSES_SEBAGIAN bila masih ada item SEDANG_DIAJUKAN, atau SELESAI bila seluruh item rampung)
+        Permintaan yang telah DISETUJUI atau PROSES_SEBAGIAN diserahkan ke perawat/petugas unit.
+        Mendukung penyerahan sebagian atau 0 bila stok gudang berkurang setelah ACC.
         """
-        from decimal import Decimal
-        from django.db import transaction
-
         penerima_nama = str(request.data.get('penerima_nama') or '').strip()
-        if not penerima_nama:
-            return Response({'error': 'Nama petugas penerima fisik dari unit ruangan wajib diisi.'}, status=status.HTTP_400_BAD_REQUEST)
-
         tanggal = request.data.get('tanggal')
         catatan = str(request.data.get('catatan') or '').strip()
-        items_payload = request.data.get('items', [])
+        items_payload = request.data.get('items', None)
 
         try:
-            with transaction.atomic():
-                permintaan = Permintaan.objects.select_for_update().filter(id=pk).first()
-                if not permintaan:
-                    return Response({'error': 'Permintaan tidak ditemukan.'}, status=status.HTTP_404_NOT_FOUND)
+            result = DistributionService.serahkan_permintaan(
+                permintaan_id=pk,
+                user=request.user,
+                penerima_nama=penerima_nama,
+                tanggal=tanggal,
+                catatan=catatan,
+                items_payload=items_payload,
+            )
+            permintaan = self.get_queryset().get(pk=result['permintaan'].pk)
+            pengeluaran = result['pengeluaran']
+            serializer = self.get_serializer(permintaan)
 
-                if permintaan.status == Permintaan.STATUS_SELESAI:
-                    return Response({
-                        'error': f'Permintaan {permintaan.nomor} sudah SELESAI (barang fisik sudah diserahkan penuh sebelumnya).'
-                    }, status=status.HTTP_400_BAD_REQUEST)
-
-                if permintaan.status not in (Permintaan.STATUS_DISETUJUI, Permintaan.STATUS_PROSES_SEBAGIAN):
-                    return Response({
-                        'error': f'Hanya permintaan berstatus DISETUJUI atau PROSES_SEBAGIAN yang dapat diserahkan fisiknya (status saat ini: {permintaan.status}).'
-                    }, status=status.HTTP_400_BAD_REQUEST)
-
-                # Ambil item-item permintaan terbaru dari database dengan lock
-                pi_map = {
-                    pi.id: pi
-                    for pi in PermintaanItem.objects.select_for_update().select_related('barang').filter(permintaan=permintaan)
-                }
-
-                items_data = []
-                if items_payload:
-                    for it in items_payload:
-                        pi_id = it.get('permintaan_item') or it.get('id')
-                        try:
-                            pi = pi_map.get(int(pi_id)) if pi_id else None
-                        except (ValueError, TypeError):
-                            pi = None
-
-                        if not pi or pi.status != PermintaanItem.STATUS_DISETUJUI:
-                            continue
-
-                        target_qty = pi.qty_disetujui
-                        if target_qty <= Decimal('0'):
-                            continue  # Item ini disetujui 0 (tidak disetujui/ditolak), lewati
-                        sisa = max(Decimal('0'), target_qty - pi.qty_dikeluarkan)
-                        if sisa <= Decimal('0'):
-                            continue  # Item ini sudah terpenuhi penuh
-
-                        qty_serah = Decimal(str(it.get('qty') or it.get('qty_serah') or 0))
-                        if qty_serah <= Decimal('0'):
-                            continue
-
-                        if qty_serah > sisa:
-                            return Response({
-                                'error': f"Kuantitas serah untuk '{pi.barang.nama}' ({qty_serah}) melebihi sisa jatah permintaan ({sisa})."
-                            }, status=status.HTTP_400_BAD_REQUEST)
-
-                        items_data.append({
-                            'barang': pi.barang.id,
-                            'permintaan_item': pi.id,
-                            'qty': qty_serah,
-                            'satuan': it.get('satuan') or pi.satuan,
-                            'keterangan': it.get('keterangan') or pi.keterangan
-                        })
-                else:
-                    for pi in pi_map.values():
-                        if pi.status != PermintaanItem.STATUS_DISETUJUI:
-                            continue
-                        target_qty = pi.qty_disetujui
-                        if target_qty <= Decimal('0'):
-                            continue
-                        remaining = max(Decimal('0'), target_qty - pi.qty_dikeluarkan)
-                        if remaining > Decimal('0'):
-                            items_data.append({
-                                'barang': pi.barang.id,
-                                'permintaan_item': pi.id,
-                                'qty': remaining,
-                                'satuan': pi.satuan,
-                                'keterangan': pi.keterangan
-                            })
-
-                if not items_data:
-                    return Response({
-                        'error': f'Seluruh barang pada permintaan {permintaan.nomor} sudah diserahkan penuh sebelumnya (tidak ada sisa barang).'
-                    }, status=status.HTTP_400_BAD_REQUEST)
-
-                pengeluaran = DistributionService.create_pengeluaran(
-                    ruang=permintaan.ruang,
-                    items_data=items_data,
-                    user=request.user,
-                    permintaan=permintaan,
-                    tanggal=tanggal,
-                    penerima_nama=penerima_nama,
-                    catatan=catatan or f"Penyerahan fisik realisasi Permintaan {permintaan.nomor}"
-                )
-                pengeluaran = DistributionService.approve_pengeluaran(pengeluaran, user=request.user)
-
-                permintaan = self.get_queryset().get(pk=permintaan.pk)
-                serializer = self.get_serializer(permintaan)
-
+            if pengeluaran:
                 return Response({
                     'message': f'Barang berhasil diserahkan kepada {penerima_nama} (Bon OUT: {pengeluaran.nomor}). Stok gudang otomatis terpotong.',
                     'permintaan': serializer.data,
                     'pengeluaran_id': pengeluaran.id,
-                    'pengeluaran_nomor': pengeluaran.nomor
+                    'pengeluaran_nomor': pengeluaran.nomor,
                 }, status=status.HTTP_200_OK)
 
+            return Response({
+                'message': 'Penyerahan 0 unit dicatat; sisa persetujuan item berhasil diperbarui.',
+                'permintaan': serializer.data,
+                'pengeluaran_id': None,
+                'pengeluaran_nomor': None,
+            }, status=status.HTTP_200_OK)
+        except Permintaan.DoesNotExist:
+            return Response({'error': 'Permintaan tidak ditemukan.'}, status=status.HTTP_404_NOT_FOUND)
         except ValidationError as e:
             return Response({'error': str(e.message if hasattr(e, 'message') else e)}, status=status.HTTP_400_BAD_REQUEST)
         except Exception as e:

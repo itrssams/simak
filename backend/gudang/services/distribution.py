@@ -242,12 +242,14 @@ class DistributionService:
             for pi in all_items
         )
 
-        if has_menunggu and permintaan.status in (Permintaan.STATUS_DRAFT, Permintaan.STATUS_MENUNGGU):
+        if has_menunggu and permintaan.status == Permintaan.STATUS_DRAFT:
             return permintaan.status
 
         update_fields = ['status', 'updated_at']
-        if has_sedang_diajukan:
+        if has_sedang_diajukan or (has_menunggu and (has_siap_serah or has_selesai)):
             new_status = Permintaan.STATUS_PROSES_SEBAGIAN
+        elif has_menunggu:
+            new_status = Permintaan.STATUS_MENUNGGU
         elif has_siap_serah:
             new_status = Permintaan.STATUS_DISETUJUI
         elif has_selesai:
@@ -326,6 +328,11 @@ class DistributionService:
             total_ditolak = 0
 
             for pi in permintaan.items.select_related('barang', 'barang__satuan_dasar').all():
+                if pi.status in (
+                    PermintaanItem.STATUS_SELESAI,
+                    PermintaanItem.STATUS_DISETUJUI,
+                ) and (pi.qty_dikeluarkan or Decimal('0')) > Decimal('0'):
+                    continue
                 cfg = approval_map.get(pi.id)
                 if not cfg:
                     continue
@@ -460,12 +467,13 @@ class DistributionService:
             except (TypeError, ValueError):
                 continue
             pi = pi_map.get(pi_id)
-            if not pi or pi.status != PermintaanItem.STATUS_SEDANG_DIAJUKAN:
+            if not pi or pi.status not in (PermintaanItem.STATUS_SEDANG_DIAJUKAN, PermintaanItem.STATUS_MENUNGGU):
                 continue
 
             keputusan = str(item.get('keputusan') or 'SETUJUI').strip().upper()
             alasan = str(item.get('alasan_tolak') or item.get('alasan') or '').strip()
             satuan_txt = pi.satuan or (pi.barang.satuan_dasar.kode if pi.barang.satuan_dasar else 'item')
+            already_issued = pi.qty_dikeluarkan or Decimal('0')
 
             if keputusan == 'AJUKAN':
                 # Masih tetap menunggu pengadaan
@@ -482,7 +490,7 @@ class DistributionService:
                     raise ValidationError(
                         f"Qty disetujui untuk '{pi.barang.nama}' ({qty_app} {satuan_txt}) melebihi stok gudang saat ini ({total_stok} {satuan_txt})."
                     )
-                pi.qty_disetujui = qty_app
+                pi.qty_disetujui = already_issued + qty_app
                 pi.status = PermintaanItem.STATUS_DISETUJUI
                 pi.alasan_tolak = ''
                 pi.save(update_fields=['qty_disetujui', 'status', 'alasan_tolak'])
@@ -490,14 +498,22 @@ class DistributionService:
             elif keputusan == 'TOLAK':
                 if not alasan:
                     raise ValidationError(f"Alasan penolakan susulan untuk '{pi.barang.nama}' wajib diisi.")
-                pi.qty_disetujui = Decimal('0.000')
-                pi.status = PermintaanItem.STATUS_DITOLAK
+                if already_issued > Decimal('0'):
+                    pi.qty_disetujui = already_issued
+                    pi.status = PermintaanItem.STATUS_SELESAI
+                else:
+                    pi.qty_disetujui = Decimal('0.000')
+                    pi.status = PermintaanItem.STATUS_DITOLAK
                 pi.alasan_tolak = alasan[:255]
                 pi.save(update_fields=['qty_disetujui', 'status', 'alasan_tolak'])
                 processed += 1
             elif keputusan in ('BATAL_PENGADAAN', 'TUTUP'):
-                pi.qty_disetujui = Decimal('0.000')
-                pi.status = PermintaanItem.STATUS_BATAL_PENGADAAN
+                if already_issued > Decimal('0'):
+                    pi.qty_disetujui = already_issued
+                    pi.status = PermintaanItem.STATUS_SELESAI
+                else:
+                    pi.qty_disetujui = Decimal('0.000')
+                    pi.status = PermintaanItem.STATUS_BATAL_PENGADAAN
                 pi.alasan_tolak = (alasan or 'Pengadaan item ditutup oleh petugas')[:255]
                 pi.save(update_fields=['qty_disetujui', 'status', 'alasan_tolak'])
                 processed += 1
@@ -539,6 +555,247 @@ class DistributionService:
 
         cls.recompute_permintaan_status(permintaan, save=True)
         return permintaan
+
+    @classmethod
+    def _apply_unfulfilled_item_action(
+        cls,
+        pi: PermintaanItem,
+        action: str,
+        alasan: str = '',
+    ) -> None:
+        """
+        Menyesuaikan sisa item DISETUJUI yang tidak diserahkan penuh (misal stok gudang kurang/kosong).
+        `pi.qty_dikeluarkan` harus sudah mencerminkan realisasi keluar terbaru sebelum dipanggil.
+        """
+        act = str(action or 'TUTUP').strip().upper()
+        if act == 'SISAKAN':
+            return
+
+        reason = str(alasan or '').strip()
+        total_out = pi.qty_dikeluarkan or Decimal('0.000')
+
+        if act in ('TUTUP', 'BATAL', 'BATAL_PENGADAAN'):
+            default_reason = reason or 'Stok gudang tidak mencukupi saat penyerahan fisik'
+            if total_out > Decimal('0'):
+                pi.qty_disetujui = total_out
+                pi.status = PermintaanItem.STATUS_SELESAI
+                existing_ket = (pi.keterangan or '').strip()
+                note = f"Sisa ditutup ({default_reason})"
+                pi.keterangan = (
+                    f"{existing_ket} · {note}" if existing_ket and note not in existing_ket else note
+                )[:255]
+                pi.save(update_fields=['qty_disetujui', 'status', 'keterangan'])
+            else:
+                pi.qty_disetujui = Decimal('0.000')
+                pi.status = PermintaanItem.STATUS_BATAL_PENGADAAN
+                pi.alasan_tolak = default_reason[:255]
+                pi.save(update_fields=['qty_disetujui', 'status', 'alasan_tolak'])
+        elif act in ('PENGADAAN', 'AJUKAN'):
+            pi.qty_disetujui = total_out
+            pi.status = PermintaanItem.STATUS_SEDANG_DIAJUKAN
+            pi.alasan_tolak = ''
+            update_fields = ['qty_disetujui', 'status', 'alasan_tolak']
+            if reason:
+                existing_ket = (pi.keterangan or '').strip()
+                note = f"Dialihkan pengadaan ({reason})"
+                pi.keterangan = (
+                    f"{existing_ket} · {note}" if existing_ket and note not in existing_ket else note
+                )[:255]
+                update_fields.append('keterangan')
+            pi.save(update_fields=update_fields)
+        elif act == 'KEMBALIKAN_MENUNGGU':
+            if total_out > Decimal('0'):
+                raise ValidationError(
+                    f"Item '{pi.barang.nama}' sudah pernah diserahkan sebagian ({total_out}); gunakan Tutup Sisa atau Alihkan ke Pengadaan."
+                )
+            pi.qty_disetujui = Decimal('0.000')
+            pi.status = PermintaanItem.STATUS_MENUNGGU
+            pi.alasan_tolak = ''
+            update_fields = ['qty_disetujui', 'status', 'alasan_tolak']
+            if reason:
+                existing_ket = (pi.keterangan or '').strip()
+                note = f"ACC dibatalkan ({reason})"
+                pi.keterangan = (
+                    f"{existing_ket} · {note}" if existing_ket and note not in existing_ket else note
+                )[:255]
+                update_fields.append('keterangan')
+            pi.save(update_fields=update_fields)
+        else:
+            raise ValidationError(f"Tindak lanjut sisa item '{action}' tidak valid.")
+
+    @classmethod
+    @transaction.atomic
+    def cancel_item_approval(
+        cls,
+        permintaan: Permintaan,
+        item_id: int,
+        user: Any,
+        action: str = 'TUTUP',
+        alasan: str = '',
+    ) -> Permintaan:
+        """
+        Membatalkan persetujuan (ACC) pada satu baris PermintaanItem yang masih berstatus DISETUJUI
+        dan belum diserahkan penuh (misal stok fisik ternyata kurang atau batal diambil).
+        """
+        permintaan = Permintaan.objects.select_for_update().get(pk=permintaan.pk)
+        if permintaan.status in (Permintaan.STATUS_SELESAI, Permintaan.STATUS_BATAL, Permintaan.STATUS_DITOLAK):
+            raise ValidationError(f"Permintaan dengan status {permintaan.status} tidak dapat dibatalkan persetujuannya.")
+
+        pi = (
+            PermintaanItem.objects.select_for_update()
+            .select_related('barang')
+            .filter(permintaan=permintaan, id=item_id)
+            .first()
+        )
+        if not pi:
+            raise ValidationError("Item permintaan tidak ditemukan.")
+        if pi.status != PermintaanItem.STATUS_DISETUJUI:
+            raise ValidationError(f"Hanya item berstatus DISETUJUI yang dapat dibatalkan ACC-nya (status saat ini: {pi.status}).")
+
+        sisa = (pi.qty_disetujui or Decimal('0')) - (pi.qty_dikeluarkan or Decimal('0'))
+        if sisa <= Decimal('0'):
+            raise ValidationError(f"Item '{pi.barang.nama}' sudah diserahkan penuh.")
+
+        if str(action or '').strip().upper() == 'SISAKAN':
+            raise ValidationError("Pilih Tutup Sisa, Alihkan ke Pengadaan, atau Kembalikan ke Menunggu ACC.")
+
+        cls._apply_unfulfilled_item_action(pi, action=action, alasan=alasan)
+        cls.recompute_permintaan_status(permintaan, save=True)
+        return permintaan
+
+    @classmethod
+    @transaction.atomic
+    def serahkan_permintaan(
+        cls,
+        permintaan_id: Any,
+        user: Any,
+        penerima_nama: str = '',
+        tanggal: Optional[Any] = None,
+        catatan: str = '',
+        items_payload: Optional[List[Dict[str, Any]]] = None,
+    ) -> Dict[str, Any]:
+        """
+        Tahap 3: Penyerahan fisik oleh petugas logistik.
+        Mendukung penyerahan sebagian atau 0 (misal stok berkurang setelah disetujui)
+        beserta tindak lanjut sisa per baris (TUTUP, PENGADAAN, KEMBALIKAN_MENUNGGU, atau SISAKAN).
+        """
+        permintaan = Permintaan.objects.select_for_update().filter(id=permintaan_id).first()
+        if not permintaan:
+            raise ValidationError("Permintaan tidak ditemukan.")
+
+        if permintaan.status == Permintaan.STATUS_SELESAI:
+            raise ValidationError(
+                f"Permintaan {permintaan.nomor} sudah SELESAI (barang fisik sudah diserahkan penuh sebelumnya)."
+            )
+
+        if permintaan.status not in (Permintaan.STATUS_DISETUJUI, Permintaan.STATUS_PROSES_SEBAGIAN):
+            raise ValidationError(
+                f"Hanya permintaan berstatus DISETUJUI atau PROSES_SEBAGIAN yang dapat diserahkan fisiknya (status saat ini: {permintaan.status})."
+            )
+
+        pi_map = {
+            pi.id: pi
+            for pi in PermintaanItem.objects.select_for_update().select_related('barang').filter(permintaan=permintaan)
+        }
+
+        items_data = []
+        pending_adjustments = []
+
+        if items_payload:
+            for it in items_payload:
+                pi_id = it.get('permintaan_item') or it.get('id')
+                try:
+                    pi = pi_map.get(int(pi_id)) if pi_id else None
+                except (ValueError, TypeError):
+                    pi = None
+
+                if not pi or pi.status != PermintaanItem.STATUS_DISETUJUI:
+                    continue
+
+                target_qty = pi.qty_disetujui or Decimal('0')
+                if target_qty <= Decimal('0'):
+                    continue
+                sisa = max(Decimal('0'), target_qty - (pi.qty_dikeluarkan or Decimal('0')))
+                if sisa <= Decimal('0'):
+                    continue
+
+                raw_qty = it.get('qty') if 'qty' in it else it.get('qty_serah', 0)
+                try:
+                    qty_serah = Decimal(str(0 if raw_qty in (None, '') else raw_qty))
+                except Exception:
+                    raise ValidationError(f"Format kuantitas serah untuk '{pi.barang.nama}' tidak valid.")
+
+                if qty_serah < Decimal('0'):
+                    raise ValidationError(f"Kuantitas serah untuk '{pi.barang.nama}' tidak boleh negatif.")
+                if qty_serah > sisa:
+                    raise ValidationError(
+                        f"Kuantitas serah untuk '{pi.barang.nama}' ({qty_serah}) melebihi sisa jatah permintaan ({sisa})."
+                    )
+
+                if qty_serah > Decimal('0'):
+                    items_data.append({
+                        'barang': pi.barang.id,
+                        'permintaan_item': pi.id,
+                        'qty': qty_serah,
+                        'satuan': it.get('satuan') or pi.satuan,
+                        'keterangan': it.get('keterangan') or pi.keterangan,
+                    })
+
+                if qty_serah < sisa:
+                    raw_action = it.get('sisa_action')
+                    default_action = 'TUTUP' if qty_serah == Decimal('0') else 'SISAKAN'
+                    sisa_action = str(raw_action or default_action).strip().upper()
+                    if sisa_action != 'SISAKAN':
+                        alasan_sisa = str(it.get('alasan_sisa') or catatan or '').strip()
+                        pending_adjustments.append((pi.id, sisa_action, alasan_sisa))
+        else:
+            for pi in pi_map.values():
+                if pi.status != PermintaanItem.STATUS_DISETUJUI:
+                    continue
+                target_qty = pi.qty_disetujui or Decimal('0')
+                if target_qty <= Decimal('0'):
+                    continue
+                remaining = max(Decimal('0'), target_qty - (pi.qty_dikeluarkan or Decimal('0')))
+                if remaining > Decimal('0'):
+                    items_data.append({
+                        'barang': pi.barang.id,
+                        'permintaan_item': pi.id,
+                        'qty': remaining,
+                        'satuan': pi.satuan,
+                        'keterangan': pi.keterangan,
+                    })
+
+        penerima_clean = str(penerima_nama or '').strip()
+        if items_data and not penerima_clean:
+            raise ValidationError("Nama petugas penerima fisik dari unit ruangan wajib diisi.")
+
+        if not items_data and not pending_adjustments:
+            raise ValidationError(
+                "Pilih minimal satu item dengan kuantitas diserahkan > 0, atau tutup/alihkan sisa item yang stoknya kurang."
+            )
+
+        pengeluaran = None
+        if items_data:
+            pengeluaran = cls.create_pengeluaran(
+                ruang=permintaan.ruang,
+                items_data=items_data,
+                user=user,
+                permintaan=permintaan,
+                tanggal=tanggal,
+                penerima_nama=penerima_clean,
+                catatan=catatan or f"Penyerahan fisik realisasi Permintaan {permintaan.nomor}",
+            )
+            pengeluaran = cls.approve_pengeluaran(pengeluaran, user=user)
+
+        for adj_pi_id, adj_action, adj_reason in pending_adjustments:
+            pi_fresh = PermintaanItem.objects.select_for_update().select_related('barang').get(pk=adj_pi_id)
+            cls._apply_unfulfilled_item_action(pi_fresh, action=adj_action, alasan=adj_reason)
+
+        if pending_adjustments:
+            permintaan.refresh_from_db()
+            cls.recompute_permintaan_status(permintaan, save=True)
+
+        return {'permintaan': permintaan, 'pengeluaran': pengeluaran}
 
     @classmethod
     @transaction.atomic

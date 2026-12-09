@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import {
     PackagePlus,
     PackageCheck,
+    Send,
     CheckCircle2,
     Clock,
     XCircle,
@@ -19,28 +20,14 @@ import {
     User,
     Calendar,
     FileText,
+    Boxes,
     ChevronRight,
-    Lock,
-    MoreHorizontal,
-    Ban,
 } from 'lucide-react';
 import api from '../../api/axiosConfig';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
 import { SimplePagination } from '../../utils/pagination.jsx';
 import DateField from '../../components/DateField';
-import SearchableSelect from '../../components/SearchableSelect';
-import {
-    useConcurrentPermintaanCheck,
-    checkPermintaanDuplicatesApi,
-} from './concurrentRequestUtils';
-import {
-    ConcurrentApproverBanner,
-    ConcurrentCreateWarningBanner,
-    ConcurrentDuplicateConfirmModal,
-    ConcurrentItemInlineList,
-    ConcurrentTableBadge,
-} from './ConcurrentRequestNotice';
 import './PermintaanUnit.css';
 
 export default function PermintaanUnit() {
@@ -51,7 +38,6 @@ export default function PermintaanUnit() {
     const [requests, setRequests] = useState([]);
     const [loading, setLoading] = useState(false);
     const [totalCount, setTotalCount] = useState(0);
-    const [unfilteredTotal, setUnfilteredTotal] = useState(0);
     const [page, setPage] = useState(1);
     const [pageSize] = useState(15);
 
@@ -73,7 +59,6 @@ export default function PermintaanUnit() {
     const [formItems, setFormItems] = useState([
         { barang_id: '', qty: 1, satuan: 'PCS', keterangan: '' }
     ]);
-    const [pendingDuplicateConfirm, setPendingDuplicateConfirm] = useState(null);
 
     // Modal: Detail & Tracking
     const [selectedReq, setSelectedReq] = useState(null);
@@ -93,27 +78,6 @@ export default function PermintaanUnit() {
     const [deleteTarget, setDeleteTarget] = useState(null);
     const [deleteSubmitting, setDeleteSubmitting] = useState(false);
 
-    // Modal: Batalkan Permintaan (Unit / Logistik — belum selesai diserahkan)
-    const [cancelTarget, setCancelTarget] = useState(null);
-    const [cancelAlasan, setCancelAlasan] = useState('');
-    const [cancelSubmitting, setCancelSubmitting] = useState(false);
-
-    // Row action dropdown menu (position: fixed via portal)
-    const [openMenu, setOpenMenu] = useState(null);
-
-    useEffect(() => {
-        if (!openMenu) return;
-        const closeMenu = () => setOpenMenu(null);
-        document.addEventListener('click', closeMenu);
-        window.addEventListener('scroll', closeMenu, true);
-        window.addEventListener('resize', closeMenu);
-        return () => {
-            document.removeEventListener('click', closeMenu);
-            window.removeEventListener('scroll', closeMenu, true);
-            window.removeEventListener('resize', closeMenu);
-        };
-    }, [openMenu]);
-
     // ── Fetch Master Data (Ruang & Barang) ──
     useEffect(() => {
         const fetchMaster = async () => {
@@ -127,93 +91,40 @@ export default function PermintaanUnit() {
 
                 const barangs = resBarang.data?.results || resBarang.data || [];
                 setBarangList(barangs);
+
+                // Auto-detect user unit/ruangan
+                if (user?.unit?.nama && ruangs.length > 0) {
+                    const matched = ruangs.find(r =>
+                        r.nama.toLowerCase().includes(user.unit.nama.toLowerCase()) ||
+                        user.unit.nama.toLowerCase().includes(r.nama.toLowerCase())
+                    );
+                    if (matched) {
+                        setFormRuangId(String(matched.id));
+                    } else {
+                        setFormRuangId(String(ruangs[0].id));
+                    }
+                } else if (ruangs.length > 0) {
+                    setFormRuangId(String(ruangs[0].id));
+                }
             } catch (err) {
                 console.error('Failed to load master data', err);
             }
         };
         fetchMaster();
-    }, []);
+    }, [user]);
 
-    // ── User Unit & Ruangan Mapping (Read-Only) ──
-    const userUnitId = typeof user?.unit === 'object' ? user?.unit?.id : user?.unit;
-    const userUnitNama = user?.unit_nama || (typeof user?.unit === 'object' ? user?.unit?.nama : null);
-
-    const userRuang = useMemo(() => {
-        if (!ruangList.length) return null;
-
-        // 1. Prioritaskan nama yang sama persis (misal 'IT')
-        if (userUnitNama) {
-            const needle = userUnitNama.toLowerCase().trim();
-            const byExact = ruangList.find(r => r.nama.toLowerCase().trim() === needle);
-            if (byExact) return byExact;
+    // Hak akses: Apakah user boleh melihat/memfilter seluruh unit?
+    const canViewAll = useMemo(() => {
+        if (!user) return false;
+        if (user.is_superuser || user.username === 'super') return true;
+        const unitNama = (user.unit_nama || (typeof user.unit === 'object' ? user.unit?.nama : '') || '').toLowerCase();
+        if (unitNama.includes('logistik')) return true;
+        const isApproverRole = ['koordinator', 'kepala_seksi', 'manajer', 'wakil_direktur', 'direktur'].includes(user.role);
+        if (isApproverRole && (user.is_logistik || user.view_logistik || !user.unit)) {
+            return true;
         }
-
-        // 2. Cocokkan berdasarkan relasi unit_id atau unit
-        if (userUnitId) {
-            const byUnitId = ruangList.find(r => {
-                const rUnit = r.unit_id ?? (typeof r.unit === 'object' ? r.unit?.id : r.unit);
-                return String(rUnit) === String(userUnitId);
-            });
-            if (byUnitId) return byUnitId;
-        }
-
-        // 3. Fallback partial matching hanya jika nama unit > 2 huruf untuk cegah salah cocok (seperti 'IT' di 'Kulit')
-        if (userUnitNama) {
-            const needle = userUnitNama.toLowerCase().trim();
-            if (needle.length > 2) {
-                const byPartial = ruangList.find(r =>
-                    r.nama.toLowerCase().includes(needle) || needle.includes(r.nama.toLowerCase())
-                );
-                if (byPartial) return byPartial;
-            }
-        }
-        return null;
-    }, [ruangList, userUnitId, userUnitNama]);
-
-    const isLogistikAdmin = Boolean(
-        user?.is_superuser ||
-        user?.username === 'super' ||
-        user?.is_logistik ||
-        user?.view_logistik ||
-        user?.role === 'direktur' ||
-        user?.role === 'wakil_direktur'
-    );
-
-    const userRuangOptions = useMemo(() => {
-        if (isLogistikAdmin) return ruangList;
-        if (!ruangList.length) return [];
-        return ruangList.filter(r => {
-            const rUnit = r.unit_id ?? (typeof r.unit === 'object' ? r.unit?.id : r.unit);
-            return (userUnitId && String(rUnit) === String(userUnitId)) ||
-                   (userRuang?.id && r.id === userRuang.id) ||
-                   (userUnitNama && r.nama.toLowerCase().trim() === userUnitNama.toLowerCase().trim());
-        });
-    }, [ruangList, isLogistikAdmin, userUnitId, userRuang, userUnitNama]);
-
-    // Options for SearchableSelect (tetap izinkan memilih barang stok 0 untuk antrean pengadaan)
-    const barangOptions = useMemo(() => {
-        return (barangList || []).map((b) => {
-            const stokNum = Number(b.stok_saat_ini || 0);
-            const isHabis = stokNum <= 0;
-            return {
-                value: String(b.id),
-                label: b.kode ? `[${b.kode}] ${b.nama}${isHabis ? ' • [Stok 0 · Pengadaan]' : ''}` : b.nama,
-                subtext: [
-                    b.kode,
-                    b.golongan?.nama ? `Gol: ${b.golongan.nama}` : '',
-                    b.satuan_dasar?.kode ? `Satuan: ${b.satuan_dasar.kode}` : '',
-                    `Stok: ${stokNum.toLocaleString('id-ID')}${isHabis ? ' (Kosong · Bisa diajukan)' : ''}`
-                ].filter(Boolean).join(' • '),
-                tag: isHabis ? 'PENGADAAN' : (b.satuan_dasar?.kode || undefined),
-            };
-        });
-    }, [barangList]);
-
-    useEffect(() => {
-        if (userRuang?.id) {
-            setFormRuangId(String(userRuang.id));
-        }
-    }, [userRuang]);
+        return false;
+    }, [user]);
 
     // ── Fetch Daftar Permintaan ──
     const fetchRequests = async () => {
@@ -229,25 +140,12 @@ export default function PermintaanUnit() {
 
             const res = await api.get('/gudang/permintaan/', { params });
             const data = res.data;
-            const isUnfiltered = !search.trim() && !filterRuang && !filterStatus;
             if (Array.isArray(data)) {
                 setRequests(data);
                 setTotalCount(data.length);
-                if (isUnfiltered) setUnfilteredTotal(data.length);
             } else {
-                const cnt = data.count || 0;
                 setRequests(data.results || []);
-                setTotalCount(cnt);
-                if (isUnfiltered) setUnfilteredTotal(cnt);
-            }
-
-            if (!isUnfiltered) {
-                api.get('/gudang/permintaan/', { params: { page: 1, page_size: 1 } })
-                    .then(r => {
-                        const d = r.data;
-                        setUnfilteredTotal(Array.isArray(d) ? d.length : (d.count || 0));
-                    })
-                    .catch(() => {});
+                setTotalCount(data.count || 0);
             }
         } catch (err) {
             console.error('Error fetching permintaan', err);
@@ -276,29 +174,24 @@ export default function PermintaanUnit() {
 
     // ── Stats Summary Calculation ──
     const stats = useMemo(() => {
-        let total = unfilteredTotal;
+        let total = totalCount;
         let menunggu = 0;
         let disetujui = 0;
-        let prosesSebagian = 0;
         let selesai = 0;
         let ditolak = 0;
 
         requests.forEach(r => {
             if (r.status === 'MENUNGGU') menunggu++;
             else if (r.status === 'DISETUJUI') disetujui++;
-            else if (r.status === 'PROSES_SEBAGIAN') prosesSebagian++;
             else if (r.status === 'SELESAI') selesai++;
             else if (r.status === 'DITOLAK') ditolak++;
         });
 
-        return { total, menunggu, disetujui, prosesSebagian, selesai, ditolak };
-    }, [requests, unfilteredTotal]);
+        return { total, menunggu, disetujui, selesai, ditolak };
+    }, [requests, totalCount]);
 
     // ── Form Permintaan Handlers ──
     const handleOpenCreateModal = () => {
-        if (userRuang?.id) {
-            setFormRuangId(String(userRuang.id));
-        }
         setFormTanggal(new Date().toISOString().slice(0, 10));
         setFormCatatan('');
         setFormItems([
@@ -332,17 +225,30 @@ export default function PermintaanUnit() {
         setFormItems(next);
     };
 
-    const executeSubmitCreate = async (payload, effectiveRuangId) => {
+    const handleSubmitCreate = async (e) => {
+        e.preventDefault();
+        const validItems = formItems.filter(it => it.barang_id && Number(it.qty) > 0);
+        if (!validItems.length) {
+            toast.error('Pilih minimal satu barang dengan kuantitas > 0.');
+            return;
+        }
+
         setSaving(true);
         try {
-            await api.post('/gudang/permintaan/', payload);
-
-            if (!effectiveRuangId) {
-                api.get('/gudang/ruang/').then(r => setRuangList(r.data || [])).catch(() => {});
-            }
+            await api.post('/gudang/permintaan/', {
+                ruang: formRuangId,
+                tanggal: formTanggal,
+                catatan: formCatatan,
+                auto_submit: true, // Status otomatis MENUNGGU siap diverifikasi Koordinator
+                items: validItems.map(it => ({
+                    barang: it.barang_id,
+                    qty_minta: it.qty,
+                    satuan: it.satuan,
+                    keterangan: it.keterangan || ''
+                }))
+            });
 
             toast.success('Permintaan barang berhasil diajukan!');
-            setPendingDuplicateConfirm(null);
             setShowCreateModal(false);
             fetchRequests();
         } catch (err) {
@@ -352,121 +258,33 @@ export default function PermintaanUnit() {
         }
     };
 
-    const handleSubmitCreate = async (e) => {
-        e.preventDefault();
-
-        const effectiveRuangId = formRuangId || userRuang?.id;
-        if (!effectiveRuangId && !userUnitNama) {
-            toast.error('Unit pemohon tidak terdeteksi pada profil akun Anda. Hubungi administrator.');
-            return;
-        }
-
-        const unselectedItem = formItems.find(it => !it.barang_id);
-        if (unselectedItem) {
-            toast.error('Pastikan semua baris barang telah dipilih.');
-            return;
-        }
-
-        const validItems = formItems.filter(it => it.barang_id && Number(it.qty) > 0);
-        if (!validItems.length) {
-            toast.error('Pilih minimal satu barang dengan kuantitas > 0.');
-            return;
-        }
-
-        const payload = {
-            ruang: effectiveRuangId || undefined,
-            tanggal: formTanggal,
-            catatan: formCatatan,
-            auto_submit: true, // Status otomatis MENUNGGU siap diverifikasi Koordinator
-            items: validItems.map(it => ({
-                barang: it.barang_id,
-                qty_minta: it.qty,
-                satuan: it.satuan,
-                keterangan: it.keterangan || ''
-            }))
-        };
-
-        setSaving(true);
-        try {
-            const dupRes = await checkPermintaanDuplicatesApi({
-                ruangId: effectiveRuangId,
-                barangIds: validItems.map(it => it.barang_id),
-            });
-            if (dupRes?.has_duplicates && dupRes.duplicates?.length > 0) {
-                setSaving(false);
-                setPendingDuplicateConfirm({
-                    ruangNama: dupRes.ruang_nama || userRuang?.nama || userUnitNama || '',
-                    duplicates: dupRes.duplicates,
-                    payload,
-                    effectiveRuangId,
-                });
-                return;
-            }
-        } catch {
-            // Jika check-duplicates gagal sementara, lanjutkan submit standar
-        }
-
-        await executeSubmitCreate(payload, effectiveRuangId);
-    };
-
     // ── Approve Handlers (Mas Febri / Koordinator) ──
     const handleOpenApproveModal = (req) => {
         setApproveTarget(req);
         setApproveItems(
-            (req.items || []).map(it => {
-                const minta = Number(it.qty_minta || 0);
-                const disetujui = Number(it.qty_disetujui || 0);
-                const stokTersedia = Number(it.stok_tersedia ?? (barangList.find(b => b.id === it.barang)?.stok_saat_ini || 0));
-                const keputusan = stokTersedia > 0 ? 'SETUJUI' : 'AJUKAN';
-                return {
-                    id: it.id,
-                    barang_nama: it.barang_nama,
-                    barang_kode: it.barang_kode,
-                    satuan: it.satuan,
-                    qty_minta: minta,
-                    stok_tersedia: stokTersedia,
-                    keputusan,
-                    qty_disetujui: keputusan === 'SETUJUI' ? (disetujui > 0 ? Math.min(disetujui, stokTersedia) : Math.min(minta, stokTersedia)) : 0,
-                    catatan_verif: it.alasan_tolak || '',
-                    concurrent_active_requests: it.concurrent_active_requests || [],
-                };
-            })
+            (req.items || []).map(it => ({
+                id: it.id,
+                barang_nama: it.barang_nama,
+                barang_kode: it.barang_kode,
+                satuan: it.satuan,
+                qty_minta: it.qty_minta,
+                qty_disetujui: it.qty_disetujui || it.qty_minta
+            }))
         );
         setShowDetailModal(false);
     };
 
     const handleExecuteApprove = async () => {
         if (!approveTarget) return;
-
-        for (const it of approveItems) {
-            if (it.keputusan === 'SETUJUI') {
-                const qtyApp = Number(it.qty_disetujui || 0);
-                if (qtyApp <= 0) {
-                    toast.error(`Kuantitas yang disetujui untuk '${it.barang_nama}' harus > 0.`);
-                    return;
-                }
-                if (qtyApp > it.stok_tersedia) {
-                    toast.error(`Qty disetujui untuk '${it.barang_nama}' (${qtyApp} ${it.satuan}) melebihi stok gudang yang tersedia (${it.stok_tersedia} ${it.satuan}).`);
-                    return;
-                }
-            } else if (it.keputusan === 'TOLAK' && !String(it.catatan_verif || '').trim()) {
-                toast.error(`Keterangan / alasan penolakan untuk '${it.barang_nama}' wajib diisi.`);
-                return;
-            }
-        }
-
         setApproveSubmitting(true);
         try {
             await api.post(`/gudang/permintaan/${approveTarget.id}/approve/`, {
                 items: approveItems.map(it => ({
                     id: it.id,
-                    keputusan: it.keputusan,
-                    qty_disetujui: it.keputusan === 'SETUJUI' ? Number(it.qty_disetujui || 0) : 0,
-                    alasan_tolak: it.keputusan === 'TOLAK' ? String(it.catatan_verif || '').trim() : '',
-                    keterangan: it.keputusan !== 'TOLAK' ? String(it.catatan_verif || '').trim() : ''
+                    qty_disetujui: it.qty_disetujui
                 }))
             });
-            toast.success(`Verifikasi permintaan ${approveTarget.nomor} berhasil disimpan.`);
+            toast.success(`Permintaan ${approveTarget.nomor} telah disetujui.`);
             setApproveTarget(null);
             fetchRequests();
         } catch (err) {
@@ -517,34 +335,6 @@ export default function PermintaanUnit() {
             toast.error(err.response?.data?.error || err.message || 'Gagal menghapus permohonan.');
         } finally {
             setDeleteSubmitting(false);
-        }
-    };
-
-    const handleOpenCancelModal = (req) => {
-        setCancelTarget(req);
-        setCancelAlasan('');
-        setShowDetailModal(false);
-    };
-
-    const handleExecuteCancel = async (e) => {
-        e.preventDefault();
-        if (!cancelTarget) return;
-        if (!cancelAlasan.trim()) {
-            toast.error('Alasan pembatalan wajib diisi.');
-            return;
-        }
-        setCancelSubmitting(true);
-        try {
-            await api.post(`/gudang/permintaan/${cancelTarget.id}/batal/`, {
-                alasan: cancelAlasan.trim()
-            });
-            toast.success(`Permintaan ${cancelTarget.nomor} berhasil dibatalkan.`);
-            setCancelTarget(null);
-            fetchRequests();
-        } catch (err) {
-            toast.error(err.response?.data?.error || err.message || 'Gagal membatalkan permohonan.');
-        } finally {
-            setCancelSubmitting(false);
         }
     };
 
@@ -647,35 +437,19 @@ export default function PermintaanUnit() {
         setTimeout(() => printWindow.print(), 300);
     };
 
-    // Helper format tanggal manusiawi (e.g. 10 Nov 2026)
-    const formatTanggal = (val) => {
-        if (!val) return '—';
-        const d = new Date(val);
-        if (Number.isNaN(d.getTime())) return val;
-        return d.toLocaleDateString('id-ID', {
-            day: 'numeric',
-            month: 'short',
-            year: 'numeric',
-        });
-    };
-
     // Helper status badge styling
     const renderStatusBadge = (status) => {
         switch (status) {
             case 'MENUNGGU':
-                return <span className="pu-badge amber"><span className="pu-status-dot" /> Menunggu Otorisasi</span>;
+                return <span className="pu-badge amber"><Clock size={12} /> Menunggu Otorisasi</span>;
             case 'DISETUJUI':
-                return <span className="pu-badge emerald"><span className="pu-status-dot" /> Disetujui (Siap Diambil)</span>;
-            case 'PROSES_SEBAGIAN':
-                return <span className="pu-badge sky"><span className="pu-status-dot" /> Dalam Proses / Pengadaan</span>;
+                return <span className="pu-badge emerald"><CheckCircle2 size={12} /> Disetujui (Siap Diambil)</span>;
             case 'SELESAI':
-                return <span className="pu-badge sky"><span className="pu-status-dot" /> Selesai Diserahkan</span>;
+                return <span className="pu-badge sky"><PackageCheck size={12} /> Selesai Diserahkan</span>;
             case 'DITOLAK':
-                return <span className="pu-badge rose"><span className="pu-status-dot" /> Ditolak</span>;
-            case 'BATAL':
-                return <span className="pu-badge rose"><span className="pu-status-dot" /> Dibatalkan</span>;
+                return <span className="pu-badge rose"><XCircle size={12} /> Ditolak</span>;
             default:
-                return <span className="pu-badge slate"><span className="pu-status-dot" /> {status}</span>;
+                return <span className="pu-badge slate">{status}</span>;
         }
     };
 
@@ -690,7 +464,7 @@ export default function PermintaanUnit() {
             case 'DITOLAK':
                 return <span className="pu-badge rose"><span className="pu-status-dot" /> Ditolak</span>;
             case 'BATAL_PENGADAAN':
-                return <span className="pu-badge slate"><span className="pu-status-dot" /> Pengadaan Ditutup</span>;
+                return <span className="pu-badge slate"><span className="pu-status-dot" /> Ditutup / Dibatalkan</span>;
             default:
                 return <span className="pu-badge amber"><span className="pu-status-dot" /> Menunggu ACC</span>;
         }
@@ -710,56 +484,83 @@ export default function PermintaanUnit() {
 
     return (
         <div className="pu-page">
-            {/* ── 1. Compact Page Header ── */}
-            <div className="pu-header">
-                <div className="pu-header-text">
-                    <h1>Permintaan Barang Unit (Amprahan)</h1>
-                    <p>Ajukan barang kebutuhan ruangan, pantau persetujuan Koordinator, dan ambil barang di loket gudang.</p>
+            {/* ── 1. Hero Banner ── */}
+            <div className="pu-hero">
+                <div className="pu-hero-content">
+                    <div className="pu-hero-icon">
+                        <PackagePlus size={30} />
+                    </div>
+                    <div className="pu-hero-text">
+                        <h1>Permintaan Barang Unit (Amprahan)</h1>
+                        <p>
+                            Portal mandiri untuk seluruh unit ruangan RS Siaga mengajukan barang kebutuhan operasional,
+                            memantau status persetujuan Koordinator, dan mengambil fisik barang di loket gudang.
+                            {canViewAll
+                                ? 'Portal mandiri untuk memantau pengajuan barang seluruh unit, verifikasi otorisasi, dan serah terima stok gudang.'
+                                : `Portal mandiri untuk mengajukan barang kebutuhan operasional unit ${userRuang?.nama || userUnitNama || 'Anda'}, memantau persetujuan, dan bukti serah terima.`}
+                        </p>
+                    </div>
                 </div>
-                <button type="button" className="pu-btn-create" onClick={handleOpenCreateModal}>
-                    Ajukan Permintaan Barang
-                </button>
-            </div>
-
-            {/* ── 2. Flat Interactive Stat Bar (Filter Status) ── */}
-            <div className="pu-stat-bar" role="tablist" aria-label="Filter status permintaan">
-                {[
-                    { value: '', num: stats.total, label: 'Total Permintaan' },
-                    { value: 'MENUNGGU', num: stats.menunggu, label: 'Menunggu Otorisasi' },
-                    { value: 'DISETUJUI', num: stats.disetujui, label: 'Disetujui (Siap Ambil)' },
-                    { value: 'PROSES_SEBAGIAN', num: stats.prosesSebagian, label: 'Proses / Pengadaan' },
-                    { value: 'SELESAI', num: stats.selesai, label: 'Selesai Diserahkan' },
-                    { value: 'DITOLAK', num: stats.ditolak, label: 'Permintaan Ditolak' },
-                ].map(item => (
-                    <button
-                        key={item.value || 'ALL'}
-                        type="button"
-                        role="tab"
-                        aria-selected={filterStatus === item.value}
-                        className={`pu-stat-item ${filterStatus === item.value ? 'active' : ''}`}
-                        onClick={() => { setFilterStatus(item.value); setPage(1); }}
-                    >
-                        <span className="pu-stat-num">{item.num}</span>
-                        <span className="pu-stat-label">{item.label}</span>
+                <div className="pu-hero-action">
+                    <button type="button" className="pu-btn-create" onClick={handleOpenCreateModal}>
+                        <Plus size={18} /> Ajukan Permintaan Barang
                     </button>
-                ))}
+                </div>
             </div>
 
-            {/* ── 3. Toolbar + Tabel (satu kontainer) ── */}
+            {/* ── 2. Stat Summary Counters ── */}
+            <div className="pu-stat-grid">
+                <div className="pu-stat-card">
+                    <div className="pu-stat-icon purple"><Boxes size={22} /></div>
+                    <div className="pu-stat-info">
+                        <span className="pu-stat-num">{stats.total}</span>
+                        <span className="pu-stat-label">Total Permintaan</span>
+                    </div>
+                </div>
+                <div className="pu-stat-card">
+                    <div className="pu-stat-icon amber"><Clock size={22} /></div>
+                    <div className="pu-stat-info">
+                        <span className="pu-stat-num">{stats.menunggu}</span>
+                        <span className="pu-stat-label">Menunggu Otorisasi</span>
+                    </div>
+                </div>
+                <div className="pu-stat-card">
+                    <div className="pu-stat-icon emerald"><CheckCircle2 size={22} /></div>
+                    <div className="pu-stat-info">
+                        <span className="pu-stat-num">{stats.disetujui}</span>
+                        <span className="pu-stat-label">Disetujui (Siap Ambil)</span>
+                    </div>
+                </div>
+                <div className="pu-stat-card">
+                    <div className="pu-stat-icon sky"><PackageCheck size={22} /></div>
+                    <div className="pu-stat-info">
+                        <span className="pu-stat-num">{stats.selesai}</span>
+                        <span className="pu-stat-label">Selesai Diserahkan</span>
+                    </div>
+                </div>
+                <div className="pu-stat-card">
+                    <div className="pu-stat-icon rose"><XCircle size={22} /></div>
+                    <div className="pu-stat-info">
+                        <span className="pu-stat-num">{stats.ditolak}</span>
+                        <span className="pu-stat-label">Permintaan Ditolak</span>
+                    </div>
+                </div>
+            </div>
+
+            {/* ── 3. Filter & Table Card ── */}
             <div className="pu-card">
                 <form className="pu-filter-row" onSubmit={handleSearchSubmit}>
                     <div className="pu-search-box">
-                        <button type="submit" className="pu-search-submit" title="Cari (Enter)">
-                            <Search size={15} />
-                        </button>
+                        <Search size={16} className="pu-search-icon" />
                         <input
                             type="text"
                             placeholder="Cari nomor SPB, catatan, nama pemohon..."
                             value={search}
                             onChange={(e) => setSearch(e.target.value)}
+                            style={{ paddingLeft: '44px' }}
                         />
                     </div>
-                    {isLogistikAdmin ? (
+                    {canViewAll ? (
                         <select
                             className="pu-select"
                             value={filterRuang}
@@ -770,23 +571,35 @@ export default function PermintaanUnit() {
                                 <option key={r.id} value={r.id}>{r.nama}</option>
                             ))}
                         </select>
-                    ) : userRuangOptions.length > 1 ? (
-                        <select
-                            className="pu-select"
-                            value={filterRuang}
-                            onChange={(e) => { setFilterRuang(e.target.value); setPage(1); }}
-                        >
-                            <option value="">Semua Ruangan ({userUnitNama || 'Unit'})</option>
-                            {userRuangOptions.map(r => (
-                                <option key={r.id} value={r.id}>{r.nama}</option>
-                            ))}
-                        </select>
                     ) : (
-                        <div className="pu-chip">
-                            <Building2 size={14} />
-                            <span>{userRuang?.nama || userUnitNama || 'Unit Pemohon'}</span>
+                        <div style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '6px',
+                            padding: '8px 14px',
+                            borderRadius: '10px',
+                            background: 'rgba(255, 255, 255, 0.05)',
+                            border: '1px solid rgba(255, 255, 255, 0.1)',
+                            color: '#cbd5e1',
+                            fontSize: '13px',
+                            fontWeight: 600,
+                            whiteSpace: 'nowrap'
+                        }} title="Daftar permintaan difilter otomatis khusus unit Anda">
+                            <Building2 size={14} style={{ color: '#a78bfa' }} />
+                            <span>{userRuang?.nama || userUnitNama || 'Unit Saya'}</span>
+                            <Lock size={12} style={{ color: '#94a3b8', marginLeft: '4px' }} />
                         </div>
                     )}
+                    <select
+                        className="pu-select"
+                        value={filterRuang}
+                        onChange={(e) => { setFilterRuang(e.target.value); setPage(1); }}
+                    >
+                        <option value="">Semua Ruangan</option>
+                        {ruangList.map(r => (
+                            <option key={r.id} value={r.id}>{r.nama}</option>
+                        ))}
+                    </select>
                     <select
                         className="pu-select"
                         value={filterStatus}
@@ -795,17 +608,18 @@ export default function PermintaanUnit() {
                         <option value="">Semua Status</option>
                         <option value="MENUNGGU">Menunggu Otorisasi</option>
                         <option value="DISETUJUI">Disetujui</option>
-                        <option value="PROSES_SEBAGIAN">Dalam Proses / Pengadaan</option>
                         <option value="SELESAI">Selesai</option>
                         <option value="DITOLAK">Ditolak</option>
-                        <option value="BATAL">Dibatalkan</option>
                     </select>
+                    <button type="submit" className="pu-btn primary">
+                        <Search size={14} /> Cari
+                    </button>
                     {(search || filterRuang || filterStatus) && (
-                        <button type="button" className="pu-tool-btn" onClick={handleResetFilter}>
-                            <X size={13} /> Reset
+                        <button type="button" className="pu-btn soft" onClick={handleResetFilter}>
+                            Reset
                         </button>
                     )}
-                    <button type="button" className="pu-tool-btn" onClick={fetchRequests} title="Muat Ulang">
+                    <button type="button" className="pu-btn soft" onClick={fetchRequests} title="Muat Ulang">
                         <RotateCw size={14} className={loading ? 'spin' : ''} />
                     </button>
                 </form>
@@ -849,7 +663,7 @@ export default function PermintaanUnit() {
                                     return (
                                         <tr key={req.id}>
                                             <td>
-                                                <span className="pu-doc-no">{req.nomor}</span>
+                                                <strong style={{ color: '#a78bfa' }}>{req.nomor}</strong>
                                             </td>
                                             <td style={{ whiteSpace: 'nowrap' }}>
                                                 {new Date(req.tanggal).toLocaleDateString('id-ID', {
@@ -859,170 +673,97 @@ export default function PermintaanUnit() {
                                                 })}
                                             </td>
                                             <td>
-                                                <div className="pu-ruang-cell">
-                                                    <span>{req.ruang_nama}</span>
+                                                <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                                                    <Building2 size={13} style={{ color: '#818cf8' }} />
+                                                    <strong>{req.ruang_nama}</strong>
                                                 </div>
                                             </td>
                                             <td>
                                                 <div className="pu-items-preview">
                                                     {previewItems.map(it => (
-                                                        <div key={it.id} className="pu-item-line">
-                                                            <span className="pu-item-name">{it.barang_nama}</span>{' '}
-                                                            <span className="pu-item-qty">({Number(it.qty_minta)} {it.satuan})</span>
-                                                        </div>
+                                                        <span key={it.id} className="pu-item-pill">
+                                                            {it.barang_nama} ({Number(it.qty_minta)} {it.satuan})
+                                                        </span>
                                                     ))}
                                                     {remainingCount > 0 && (
-                                                        <span className="pu-item-more">
-                                                            +{remainingCount} item lainnya
+                                                        <span className="pu-item-pill" style={{ background: 'rgba(139, 92, 246, 0.2)', color: '#c4b5fd' }}>
+                                                            +{remainingCount} lainnya
                                                         </span>
                                                     )}
                                                 </div>
                                             </td>
                                             <td>
                                                 {renderStatusBadge(req.status)}
-                                                <ConcurrentTableBadge
-                                                    count={req.concurrent_duplicate_count}
-                                                    duplicateItems={req.concurrent_duplicate_items}
-                                                />
                                             </td>
                                             <td>
-                                                {req.created_by_nama ? (
-                                                    <span className="pu-cell-muted">{req.created_by_nama}</span>
-                                                ) : (
-                                                    <span className="pu-cell-empty">—</span>
-                                                )}
+                                                <small style={{ color: '#94a3b8' }}>{req.created_by_nama || '-'}</small>
                                             </td>
                                             <td>
                                                 {req.approved_by_nama ? (
-                                                    <span className="pu-approver-ok">{req.approved_by_nama}</span>
+                                                    <small style={{ color: '#34d399', fontWeight: 600 }}>{req.approved_by_nama}</small>
                                                 ) : req.status === 'DITOLAK' ? (
-                                                    <span className="pu-approver-no">Ditolak</span>
-                                                ) : req.status === 'BATAL' ? (
-                                                    <span className="pu-approver-no">Dibatalkan</span>
+                                                    <small style={{ color: '#fb7185' }}>Ditolak</small>
                                                 ) : (
-                                                    <span className="pu-cell-empty">—</span>
+                                                    <small style={{ color: '#64748b' }}>-</small>
                                                 )}
                                             </td>
                                             <td>
-                                                {(() => {
-                                                    const canReject = req.can_approve && req.status === 'MENUNGGU';
-                                                    const canDelete = (req.status === 'DRAFT' || req.status === 'MENUNGGU') &&
-                                                        (user?.is_superuser || req.created_by === user?.id);
-                                                    const canCancel = Boolean(req.can_cancel);
-                                                    const hasMoreActions = canReject || canDelete;
+                                                <div className="pu-action-btns" style={{ justifyContent: 'flex-end' }}>
+                                                    {/* Lihat Detail & Tracking */}
+                                                    <button
+                                                        type="button"
+                                                        className="pu-action-btn detail"
+                                                        onClick={() => { setSelectedReq(req); setShowDetailModal(true); }}
+                                                        title="Detail & Lacak Status"
+                                                    >
+                                                        <Eye size={15} />
+                                                    </button>
 
-                                                    return (
-                                                        <div className="pu-action-btns">
-                                                            {/* Lihat Detail & Tracking */}
+                                                    {/* Cetak SPB */}
+                                                    <button
+                                                        type="button"
+                                                        className="pu-action-btn print"
+                                                        onClick={() => handlePrintSPB(req)}
+                                                        title="Cetak SPB (Surat Permintaan)"
+                                                    >
+                                                        <Printer size={15} />
+                                                    </button>
+
+                                                    {/* Otorisasi Setujui (Mas Febri / Koordinator / Kasi) */}
+                                                    {req.can_approve && req.status === 'MENUNGGU' && (
+                                                        <>
                                                             <button
                                                                 type="button"
-                                                                className="pu-action-btn detail"
-                                                                onClick={() => { setSelectedReq(req); setShowDetailModal(true); }}
-                                                                title="Detail & Lacak Status"
+                                                                className="pu-action-btn approve"
+                                                                onClick={() => handleOpenApproveModal(req)}
+                                                                title="Verifikasi & Setujui (Koordinator)"
                                                             >
-                                                                <Eye size={15} />
+                                                                <Check size={15} />
                                                             </button>
-
-                                                            {/* Cetak SPB */}
                                                             <button
                                                                 type="button"
-                                                                className="pu-action-btn print"
-                                                                onClick={() => handlePrintSPB(req)}
-                                                                title="Cetak SPB (Surat Permintaan)"
+                                                                className="pu-action-btn reject"
+                                                                onClick={() => handleOpenRejectModal(req)}
+                                                                title="Tolak Permintaan"
                                                             >
-                                                                <Printer size={15} />
+                                                                <X size={15} />
                                                             </button>
+                                                        </>
+                                                    )}
 
-                                                            {/* Batalkan Permintaan (untuk yang belum selesai diserahkan) */}
-                                                            {canCancel && (
-                                                                <button
-                                                                    type="button"
-                                                                    className="pu-action-btn reject"
-                                                                    onClick={() => handleOpenCancelModal(req)}
-                                                                    title="Batalkan Permintaan"
-                                                                >
-                                                                    <Ban size={15} />
-                                                                </button>
-                                                            )}
-
-                                                            {/* Otorisasi Setujui (Mas Febri / Koordinator / Kasi) */}
-                                                            {canReject && (
-                                                                <button
-                                                                    type="button"
-                                                                    className="pu-action-btn approve"
-                                                                    onClick={() => handleOpenApproveModal(req)}
-                                                                    title="Verifikasi & Setujui (Koordinator)"
-                                                                >
-                                                                    <Check size={15} />
-                                                                </button>
-                                                            )}
-
-                                                            {/* Menu dropdown aksi tambahan (Tolak / Hapus) */}
-                                                            {hasMoreActions && (
-                                                                <div className="pu-action-menu-wrap" onClick={(e) => e.stopPropagation()}>
-                                                                    <button
-                                                                        type="button"
-                                                                        className="pu-action-btn"
-                                                                        aria-haspopup="menu"
-                                                                        aria-expanded={openMenu?.id === req.id}
-                                                                        onClick={(e) => {
-                                                                            e.stopPropagation();
-                                                                            if (openMenu?.id === req.id) {
-                                                                                setOpenMenu(null);
-                                                                            } else {
-                                                                                const rect = e.currentTarget.getBoundingClientRect();
-                                                                                setOpenMenu({
-                                                                                    id: req.id,
-                                                                                    top: rect.bottom + 4,
-                                                                                    right: Math.max(8, window.innerWidth - rect.right),
-                                                                                });
-                                                                            }
-                                                                        }}
-                                                                        title="Aksi Lainnya"
-                                                                    >
-                                                                        <MoreHorizontal size={15} />
-                                                                    </button>
-                                                                    {openMenu?.id === req.id && createPortal(
-                                                                        <div
-                                                                            className="pu-action-menu"
-                                                                            role="menu"
-                                                                            style={{ top: openMenu.top, right: openMenu.right }}
-                                                                            onClick={(e) => e.stopPropagation()}
-                                                                        >
-                                                                            {canReject && (
-                                                                                <button
-                                                                                    type="button"
-                                                                                    role="menuitem"
-                                                                                    className="pu-action-menu-item danger"
-                                                                                    onClick={() => {
-                                                                                        setOpenMenu(null);
-                                                                                        handleOpenRejectModal(req);
-                                                                                    }}
-                                                                                >
-                                                                                    <X size={14} /> Tolak Permintaan
-                                                                                </button>
-                                                                            )}
-                                                                            {canDelete && (
-                                                                                <button
-                                                                                    type="button"
-                                                                                    role="menuitem"
-                                                                                    className="pu-action-menu-item danger"
-                                                                                    onClick={() => {
-                                                                                        setOpenMenu(null);
-                                                                                        setDeleteTarget(req);
-                                                                                    }}
-                                                                                >
-                                                                                    <Trash2 size={14} /> Hapus / Batalkan
-                                                                                </button>
-                                                                            )}
-                                                                        </div>,
-                                                                        document.body
-                                                                    )}
-                                                                </div>
-                                                            )}
-                                                        </div>
-                                                    );
-                                                })()}
+                                                    {/* Hapus / Batalkan jika masih Draft/Menunggu dan milik pembuat */}
+                                                    {(req.status === 'DRAFT' || req.status === 'MENUNGGU') &&
+                                                        (user?.is_superuser || req.created_by === user?.id) && (
+                                                            <button
+                                                                type="button"
+                                                                className="pu-action-btn delete"
+                                                                onClick={() => setDeleteTarget(req)}
+                                                                title="Batalkan / Hapus Permintaan"
+                                                            >
+                                                                <Trash2 size={15} />
+                                                            </button>
+                                                        )}
+                                                </div>
                                             </td>
                                         </tr>
                                     );
@@ -1033,7 +774,7 @@ export default function PermintaanUnit() {
                 </div>
 
                 {totalCount > pageSize && (
-                    <div className="pu-pagination">
+                    <div style={{ marginTop: '16px' }}>
                         <SimplePagination
                             page={page}
                             totalPages={Math.ceil(totalCount / pageSize)}
@@ -1050,166 +791,161 @@ export default function PermintaanUnit() {
             {/* ══════════════════════════════════════════════════════════════════════ */}
             {showCreateModal && createPortal(
                 <div className="pu-modal-overlay" onClick={() => !saving && setShowCreateModal(false)}>
-                    <div className="pu-modal" style={{ maxWidth: '860px' }} onClick={e => e.stopPropagation()}>
+                    <div className="pu-modal" style={{ maxWidth: '780px' }} onClick={e => e.stopPropagation()}>
                         <div className="pu-modal-header">
-                            <div>
-                                <h3 className="pu-modal-title">Buat Permintaan Barang Baru</h3>
-                                <p className="pu-modal-subtitle">
-                                    Ajukan barang operasional ruangan ke gudang logistik RS Siaga
-                                </p>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+                                <div style={{
+                                    width: '38px', height: '38px', borderRadius: '10px',
+                                    background: 'rgba(124, 58, 237, 0.15)', color: '#a78bfa',
+                                    display: 'flex', alignItems: 'center', justifyContent: 'center'
+                                }}>
+                                    <PackagePlus size={20} />
+                                </div>
+                                <div>
+                                    <h3 style={{ margin: 0, fontSize: '17px', color: '#f8fafc' }}>Buat Permintaan Barang Baru</h3>
+                                    <p style={{ margin: 0, fontSize: '12px', color: '#94a3b8' }}>
+                                        Ajukan barang operasional ruangan ke gudang logistik RS Siaga
+                                    </p>
+                                </div>
                             </div>
-                            <button type="button" className="pu-modal-close" onClick={() => setShowCreateModal(false)} aria-label="Tutup modal">
+                            <button type="button" className="pu-action-btn" onClick={() => setShowCreateModal(false)}>
                                 <X size={16} />
                             </button>
                         </div>
 
                         <form onSubmit={handleSubmitCreate}>
                             <div className="pu-modal-body">
-                                <div className="pu-form-grid-2col">
+                                <div style={{ display: 'grid', gridTemplateColumns: '1.2fr 1fr', gap: '14px' }}>
                                     <div>
-                                        <label className="pu-form-label">
-                                            <span>Unit / Ruangan Pemohon *</span>
+                                        <label style={{ display: 'block', fontSize: '12px', fontWeight: 700, color: '#cbd5e1', marginBottom: '6px' }}>
+                                            Unit / Ruangan Pemohon *
                                         </label>
-                                        <div className="pu-locked-box">
-                                            <Building2 size={15} style={{ color: '#8792a2', flexShrink: 0 }} />
-                                            <div style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                                                <span className="pu-locked-box-text">
-                                                    {userRuang?.nama || userUnitNama || (formRuangId ? (ruangList.find(r => String(r.id) === String(formRuangId))?.nama) : 'Memuat Unit Akun...')}
-                                                </span>
-                                                {userRuang?.kode && (
-                                                    <span className="pu-locked-box-code">
-                                                        ({userRuang.kode})
-                                                    </span>
-                                                )}
-                                            </div>
-                                            <Lock size={13} style={{ color: '#8792a2', flexShrink: 0 }} />
-                                        </div>
-                                        {!userRuang && !userUnitNama && (
-                                            <span style={{ display: 'block', fontSize: '11px', color: '#f87171', marginTop: '4px' }}>
-                                                * Akun Anda belum memiliki unit di Manajemen User. Hubungi Admin.
-                                            </span>
-                                        )}
+                                        <select
+                                            className="pu-select"
+                                            style={{ width: '100%' }}
+                                            value={formRuangId}
+                                            onChange={e => setFormRuangId(e.target.value)}
+                                            required
+                                        >
+                                            {ruangList.map(r => (
+                                                <option key={r.id} value={r.id}>{r.nama}</option>
+                                            ))}
+                                        </select>
                                     </div>
                                     <div>
-                                        <label className="pu-form-label">
-                                            <span>Tanggal Permintaan *</span>
+                                        <label style={{ display: 'block', fontSize: '12px', fontWeight: 700, color: '#cbd5e1', marginBottom: '6px' }}>
+                                            Tanggal Permintaan *
                                         </label>
                                         <DateField
                                             value={formTanggal}
                                             onChange={val => setFormTanggal(val)}
                                             placeholder="Pilih tanggal..."
-                                            disabled={true}
                                         />
                                     </div>
                                 </div>
 
                                 <div>
-                                    <label className="pu-form-label" style={{ display: 'block' }}>
+                                    <label style={{ display: 'block', fontSize: '12px', fontWeight: 700, color: '#cbd5e1', marginBottom: '6px' }}>
                                         Catatan / Keperluan Permintaan
                                     </label>
                                     <input
                                         type="text"
-                                        className="pu-form-textarea"
+                                        className="pu-search-box input"                                        
+                                        style={{
+                                            width: '100%', padding: '10px 14px', borderRadius: '10px',
+                                            border: '1px solid rgba(255,255,255,0.12)', background: 'rgba(15,23,42,0.6)',
+                                            color: '#f8fafc', fontSize: '13.5px', outline: 'none', boxSizing: 'border-box'
+                                        }}
                                         placeholder="Contoh: Kebutuhan operasional mingguan, perbaikan arsip..."
                                         value={formCatatan}
                                         onChange={e => setFormCatatan(e.target.value)}
                                     />
+
                                 </div>
 
-                                <div className="pu-modal-section-divider">
-                                    <div className="pu-items-header">
-                                        <span className="pu-section-title">
+                                <div style={{ borderTop: '1px solid rgba(255,255,255,0.08)', paddingTop: '16px' }}>
+                                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
+                                        <span style={{ fontSize: '13px', fontWeight: 700, color: '#a78bfa' }}>
                                             Daftar Barang yang Diminta
                                         </span>
-                                        <button type="button" className="pu-btn-add-item" onClick={handleAddItemRow}>
+                                        <button type="button" className="pu-btn soft" onClick={handleAddItemRow} style={{ padding: '6px 12px', fontSize: '12px' }}>
                                             <Plus size={14} /> Tambah Baris
                                         </button>
                                     </div>
 
-                                    <div className="pu-items-col-headers">
-                                        <span className="pu-col-barang">Barang</span>
-                                        <div className="pu-col-right-group">
-                                            <span className="pu-col-qty">Jumlah</span>
-                                            <span className="pu-col-satuan">Satuan</span>
-                                            <span className="pu-col-catatan">Catatan</span>
-                                            <span className="pu-col-del-spacer" />
-                                        </div>
-                                    </div>
-
                                     <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
                                         {formItems.map((item, idx) => (
-                                            <div key={idx} className="pu-item-row">
-                                                <div className="pu-item-select-wrap">
-                                                    <SearchableSelect
-                                                        options={barangOptions}
-                                                        value={item.barang_id ? String(item.barang_id) : ''}
-                                                        onChange={(val) => handleItemChange(idx, 'barang_id', val)}
-                                                        placeholder="-- Cari / Pilih Barang --"
-                                                        searchPlaceholder="Ketik nama atau kode barang..."
-                                                        emptyMessage="Barang tidak ditemukan"
-                                                        minDropdownWidth={260}
-                                                        maxDropdownWidth={600}
-                                                    />
-                                                </div>
+                                            <div key={idx} style={{
+                                                display: 'grid',
+                                                gridTemplateColumns: '2.5fr 90px 75px 1.5fr 36px',
+                                                gap: '8px',
+                                                alignItems: 'center'
+                                            }}>
+                                                <select
+                                                    className="pu-select"
+                                                    style={{ width: '100%', fontSize: '12.5px' }}
+                                                    value={item.barang_id}
+                                                    onChange={e => handleItemChange(idx, 'barang_id', e.target.value)}
+                                                    required
+                                                >
+                                                    <option value="">-- Pilih Barang --</option>
+                                                    {barangList.map(b => (
+                                                        <option key={b.id} value={b.id}>
+                                                            [{b.kode}] {b.nama}
+                                                        </option>
+                                                    ))}
+                                                </select>
 
-                                                <div className="pu-item-inputs-wrap">
-                                                    <input
-                                                        type="number"
-                                                        min="1"
-                                                        step="any"
-                                                        className="pu-input-qty"
-                                                        placeholder="Qty"
-                                                        value={item.qty}
-                                                        onChange={e => handleItemChange(idx, 'qty', e.target.value)}
-                                                        required
-                                                    />
+                                                <input
+                                                    type="number"
+                                                    min="1"
+                                                    step="any"
+                                                    style={{
+                                                        padding: '10px 10px', borderRadius: '8px',
+                                                        border: '1px solid rgba(255,255,255,0.12)', background: 'rgba(15,23,42,0.6)',
+                                                        color: '#f8fafc', fontSize: '13px', textAlign: 'center', outline: 'none'
+                                                    }}
+                                                    placeholder="Qty"
+                                                    value={item.qty}
+                                                    onChange={e => handleItemChange(idx, 'qty', e.target.value)}
+                                                    required
+                                                />
 
-                                                    <input
-                                                        type="text"
-                                                        readOnly
-                                                        className="pu-input-satuan"
-                                                        value={item.satuan}
-                                                    />
+                                                <input
+                                                    type="text"
+                                                    readOnly
+                                                    style={{
+                                                        padding: '10px 6px', borderRadius: '8px',
+                                                        border: '1px solid rgba(255,255,255,0.08)', background: 'rgba(255,255,255,0.05)',
+                                                        color: '#cbd5e1', fontSize: '12px', textAlign: 'center'
+                                                    }}
+                                                    value={item.satuan}
+                                                />
 
-                                                    <input
-                                                        type="text"
-                                                        className="pu-input-keterangan"
-                                                        placeholder="Ket. spesifikasi (opsional)..."
-                                                        value={item.keterangan}
-                                                        onChange={e => handleItemChange(idx, 'keterangan', e.target.value)}
-                                                    />
+                                                <input
+                                                    type="text"
+                                                    style={{
+                                                        padding: '10px 12px', borderRadius: '8px',
+                                                        border: '1px solid rgba(255,255,255,0.12)', background: 'rgba(15,23,42,0.6)',
+                                                        color: '#f8fafc', fontSize: '12px', outline: 'none'
+                                                    }}
+                                                    placeholder="Ket. spesifikasi (opsional)..."
+                                                    value={item.keterangan}
+                                                    onChange={e => handleItemChange(idx, 'keterangan', e.target.value)}
+                                                />
 
-                                                    <button
-                                                        type="button"
-                                                        className="pu-btn-del-item"
-                                                        onClick={() => handleRemoveItemRow(idx)}
-                                                        disabled={formItems.length === 1}
-                                                        title="Hapus baris"
-                                                    >
-                                                        <X size={14} />
-                                                    </button>
-                                                </div>
+                                                <button
+                                                    type="button"
+                                                    className="pu-action-btn delete"
+                                                    onClick={() => handleRemoveItemRow(idx)}
+                                                    disabled={formItems.length === 1}
+                                                    title="Hapus baris"
+                                                >
+                                                    <X size={14} />
+                                                </button>
                                             </div>
                                         ))}
                                     </div>
-
-                                    {selectedOutOfStockItems.length > 0 && (
-                                        <div className="pu-alert-banner warning" style={{ marginTop: '10px' }}>
-                                            <AlertCircle size={16} color="#f59e0b" style={{ flexShrink: 0 }} />
-                                            <span>
-                                                {selectedOutOfStockItems.length} barang yang dipilih sedang kosong di gudang (<strong>{selectedOutOfStockItems.map(b => b.nama).slice(0, 3).join(', ')}</strong>). Permohonan tetap dapat diajukan dan item tersebut akan masuk status <strong>Sedang Diajukan (Antrean Pengadaan)</strong> hingga stok datang.
-                                            </span>
-                                        </div>
-                                    )}
-
-                                    {liveCreateDuplicates.length > 0 && (
-                                        <div style={{ marginTop: '10px' }}>
-                                            <ConcurrentCreateWarningBanner
-                                                duplicates={liveCreateDuplicates}
-                                                ruangNama={liveDupRuangNama || userRuang?.nama || userUnitNama || ''}
-                                            />
-                                        </div>
-                                    )}
                                 </div>
                             </div>
 
@@ -1218,7 +954,7 @@ export default function PermintaanUnit() {
                                     Batal
                                 </button>
                                 <button type="submit" className="pu-btn primary" disabled={saving}>
-                                    {saving ? 'Mengirim Permintaan...' : 'Kirim Pengajuan Permintaan'}
+                                    <Send size={15} /> {saving ? 'Mengirim Permintaan...' : 'Kirim Pengajuan Permintaan'}
                                 </button>
                             </div>
                         </form>
@@ -1235,205 +971,110 @@ export default function PermintaanUnit() {
                     <div className="pu-modal" style={{ maxWidth: '820px' }} onClick={e => e.stopPropagation()}>
                         <div className="pu-modal-header">
                             <div>
-                                <h3 className="pu-modal-title">
+                                <h3 style={{ margin: 0, fontSize: '18px', color: '#f8fafc' }}>
                                     Detail Permintaan: {selectedReq.nomor}
                                 </h3>
+                                <p style={{ margin: '3px 0 0', fontSize: '12.5px', color: '#94a3b8' }}>
+                                    Ruangan: <strong>{selectedReq.ruang_nama}</strong> &bull; Diajukan: {selectedReq.tanggal}
+                                </p>
                             </div>
-                            <button type="button" className="pu-modal-close" onClick={() => setShowDetailModal(false)} aria-label="Tutup modal">
+                            <button type="button" className="pu-action-btn" onClick={() => setShowDetailModal(false)}>
                                 <X size={16} />
                             </button>
                         </div>
 
                         <div className="pu-modal-body">
-                            {/* Grid Metadata Key-Value */}
-                            <div className="pu-detail-meta-grid">
-                                <div className="pu-detail-meta-item">
-                                    <span className="pu-detail-meta-label">Ruangan</span>
-                                    <span className="pu-detail-meta-value">{selectedReq.ruang_nama || '—'}</span>
+                            {/* Visual Timeline Stepper */}
+                            <div className="pu-stepper">
+                                <div className="pu-step done">
+                                    <div className="pu-step-circle">1</div>
+                                    <div className="pu-step-title">Diajukan</div>
+                                    <div className="pu-step-sub">{selectedReq.created_by_nama || 'Pemohon'}</div>
                                 </div>
-                                <div className="pu-detail-meta-item">
-                                    <span className="pu-detail-meta-label">Tanggal Diajukan</span>
-                                    <span className="pu-detail-meta-value">{formatTanggal(selectedReq.tanggal)}</span>
+                                <div className={`pu-step ${selectedReq.status === 'DITOLAK' ? 'rejected' : (selectedReq.status === 'DISETUJUI' || selectedReq.status === 'SELESAI' ? 'done' : 'active')}`}>
+                                    <div className="pu-step-circle">2</div>
+                                    <div className="pu-step-title">Otorisasi Koordinator</div>
+                                    <div className="pu-step-sub">
+                                        {selectedReq.status === 'DITOLAK' ? 'Ditolak' : (selectedReq.approved_by_nama || 'Menunggu Otorisasi')}
+                                    </div>
                                 </div>
-                                <div className="pu-detail-meta-item">
-                                    <span className="pu-detail-meta-label">Tanggal Diserahkan</span>
-                                    <span className="pu-detail-meta-value">
-                                        {selectedReq.tanggal_penyerahan ? formatTanggal(selectedReq.tanggal_penyerahan) : '—'}
-                                    </span>
-                                </div>
-                                <div className="pu-detail-meta-item">
-                                    <span className="pu-detail-meta-label">Penerima</span>
-                                    <span className="pu-detail-meta-value">{selectedReq.penerima_nama || '—'}</span>
+                                <div className={`pu-step ${selectedReq.status === 'SELESAI' ? 'done' : 'pending'}`}>
+                                    <div className="pu-step-circle">3</div>
+                                    <div className="pu-step-title">Penyerahan Fisik</div>
+                                    <div className="pu-step-sub">
+                                        {selectedReq.status === 'SELESAI' ? (selectedReq.bon_pengeluaran_nomor || 'Selesai') : 'Loket Gudang'}
+                                    </div>
                                 </div>
                             </div>
 
-                            {/* Compact Horizontal Audit Trail */}
-                            {(() => {
-                                const isCanceled = selectedReq.status === 'BATAL';
-                                const authState = selectedReq.status === 'DITOLAK'
-                                    ? 'rejected'
-                                    : (selectedReq.status === 'DISETUJUI' || selectedReq.status === 'PROSES_SEBAGIAN' || selectedReq.status === 'SELESAI'
-                                        ? 'done'
-                                        : (isCanceled ? (selectedReq.approved_by_nama ? 'done' : 'rejected') : 'active'));
-                                const handState = selectedReq.status === 'SELESAI'
-                                    ? 'done'
-                                    : isCanceled
-                                        ? 'rejected'
-                                        : (selectedReq.status === 'PROSES_SEBAGIAN' ? 'active' : 'pending');
-                                const renderAuditIcon = (state) => {
-                                    if (state === 'done') return <CheckCircle2 size={14} className="pu-audit-icon" />;
-                                    if (state === 'rejected') return <XCircle size={14} className="pu-audit-icon" />;
-                                    return <Clock size={14} className="pu-audit-icon" />;
-                                };
-
-                                return (
-                                    <div className="pu-audit-trail">
-                                        <div className="pu-audit-step done">
-                                            <div className="pu-audit-step-head">
-                                                {renderAuditIcon('done')}
-                                                <span className="pu-audit-step-title">Diajukan</span>
-                                            </div>
-                                            <span className="pu-audit-step-sub">{selectedReq.created_by_nama || 'Pemohon'}</span>
-                                        </div>
-                                        <div className={`pu-audit-step ${authState}`}>
-                                            <div className="pu-audit-step-head">
-                                                {renderAuditIcon(authState)}
-                                                <span className="pu-audit-step-title">Otorisasi Koordinator</span>
-                                            </div>
-                                            <span className="pu-audit-step-sub">
-                                                {selectedReq.status === 'DITOLAK'
-                                                    ? 'Ditolak'
-                                                    : isCanceled && !selectedReq.approved_by_nama
-                                                        ? 'Dibatalkan'
-                                                        : (selectedReq.approved_by_nama || 'Menunggu Otorisasi')}
-                                            </span>
-                                        </div>
-                                        <div className={`pu-audit-step ${handState}`}>
-                                            <div className="pu-audit-step-head">
-                                                {renderAuditIcon(handState)}
-                                                <span className="pu-audit-step-title">Penyerahan Fisik</span>
-                                            </div>
-                                            <span className="pu-audit-step-sub">
-                                                {selectedReq.status === 'SELESAI'
-                                                    ? (selectedReq.bon_pengeluaran_nomor || 'Selesai')
-                                                    : isCanceled
-                                                        ? 'Dibatalkan'
-                                                        : selectedReq.status === 'PROSES_SEBAGIAN'
-                                                            ? 'Bertahap / Menunggu Pengadaan'
-                                                            : 'Loket Gudang'}
-                                            </span>
-                                        </div>
-                                    </div>
-                                );
-                            })()}
-
-                            {/* Alasan Ditolak / Dibatalkan Alert */}
-                            {(selectedReq.status === 'DITOLAK' || selectedReq.status === 'BATAL') && selectedReq.alasan_tolak && (
-                                <div className="pu-alert-banner danger">
+                            {/* Alasan Ditolak Alert */}
+                            {selectedReq.status === 'DITOLAK' && selectedReq.alasan_tolak && (
+                                <div style={{
+                                    background: 'rgba(244, 63, 94, 0.12)', border: '1px solid rgba(244, 63, 94, 0.3)',
+                                    borderRadius: '10px', padding: '12px 16px', display: 'flex', gap: '10px', alignItems: 'center'
+                                }}>
                                     <AlertCircle size={18} style={{ color: '#fb7185', flexShrink: 0 }} />
                                     <div>
-                                        <strong style={{ fontSize: '13px' }}>
-                                            {selectedReq.status === 'BATAL' ? 'Permintaan Dibatalkan:' : 'Permintaan Ditolak:'}
-                                        </strong>
-                                        <p style={{ margin: '2px 0 0', fontSize: '12.5px' }}>{selectedReq.alasan_tolak}</p>
+                                        <strong style={{ color: '#fb7185', fontSize: '13px' }}>Permintaan Ditolak:</strong>
+                                        <p style={{ margin: '2px 0 0', fontSize: '12.5px', color: '#fecdd3' }}>{selectedReq.alasan_tolak}</p>
                                     </div>
                                 </div>
                             )}
 
                             {selectedReq.catatan && (
-                                <p className="pu-detail-note">
+                                <p style={{ fontSize: '13px', margin: 0, color: '#cbd5e1' }}>
                                     <strong>Catatan:</strong> {selectedReq.catatan}
                                 </p>
                             )}
 
-                            {selectedReq.concurrent_duplicate_count > 0 && (
-                                <ConcurrentApproverBanner
-                                    duplicateItems={selectedReq.concurrent_duplicate_items}
-                                    ruangNama={selectedReq.ruang_nama}
-                                />
-                            )}
-
                             {/* Tabel Item Rincian */}
-                            <div className="pu-table-wrap pu-detail-table-wrap">
+                            <div className="pu-table-wrap">
                                 <table className="pu-table">
                                     <thead>
                                         <tr>
                                             <th>No</th>
                                             <th>Kode</th>
                                             <th>Nama Barang</th>
-                                            <th style={{ textAlign: 'right' }}>Minta</th>
-                                            <th style={{ textAlign: 'right' }}>Setuju</th>
-                                            <th style={{ textAlign: 'right' }}>Diterima</th>
-                                            <th>Status Item</th>
+                                            <th style={{ textAlign: 'right' }}>Qty Minta</th>
+                                            <th style={{ textAlign: 'right' }}>Qty Setuju</th>
                                             <th>Satuan</th>
+                                            <th>Keterangan</th>
                                         </tr>
                                     </thead>
                                     <tbody>
                                         {(selectedReq.items || []).map((it, idx) => (
                                             <tr key={it.id}>
-                                                <td className="pu-num-cell">{idx + 1}</td>
-                                                <td><span className="pu-code-badge">{it.barang_kode}</span></td>
-                                                <td>
-                                                    <strong>{it.barang_nama}</strong>
-                                                    {it.keterangan && (
-                                                        <small style={{ display: 'block', color: '#94a3b8' }}>Ket: {it.keterangan}</small>
-                                                    )}
-                                                    {it.alasan_tolak && (
-                                                        <small style={{ display: 'block', color: '#f87171', marginTop: '2px' }}>
-                                                            Alasan: {it.alasan_tolak}
-                                                        </small>
-                                                    )}
-                                                    <ConcurrentItemInlineList entries={it.concurrent_active_requests} />
+                                                <td>{idx + 1}</td>
+                                                <td><span style={{ color: '#a78bfa' }}>{it.barang_kode}</span></td>
+                                                <td><strong>{it.barang_nama}</strong></td>
+                                                <td align="right">{Number(it.qty_minta).toLocaleString('id-ID')}</td>
+                                                <td align="right" style={{ color: it.qty_disetujui ? '#34d399' : '#94a3b8', fontWeight: 700 }}>
+                                                    {it.qty_disetujui ? Number(it.qty_disetujui).toLocaleString('id-ID') : '-'}
                                                 </td>
-                                                <td align="right" className="pu-num-cell">{Number(it.qty_minta).toLocaleString('id-ID')}</td>
-                                                <td align="right" className="pu-num-cell" style={{ color: Number(it.qty_disetujui) > 0 ? '#10b981' : '#94a3b8', fontWeight: 700 }}>
-                                                    {it.status === 'MENUNGGU'
-                                                        ? '-'
-                                                        : Number(it.qty_disetujui || 0).toLocaleString('id-ID')}
-                                                </td>
-                                                <td align="right" className="pu-num-cell">{Number(it.qty_dikeluarkan || 0).toLocaleString('id-ID')}</td>
-                                                <td>{renderItemStatusBadge(it)}</td>
                                                 <td>{it.satuan}</td>
+                                                <td><small style={{ color: '#94a3b8' }}>{it.keterangan || '-'}</small></td>
                                             </tr>
                                         ))}
                                     </tbody>
                                 </table>
                             </div>
-
-                            {selectedReq.pengeluaran_list && selectedReq.pengeluaran_list.length > 0 && (
-                                <div style={{ marginTop: '12px', fontSize: '12px', color: '#94a3b8' }}>
-                                    <strong style={{ display: 'block', marginBottom: '6px' }}>Riwayat Penyerahan Fisik:</strong>
-                                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
-                                        {selectedReq.pengeluaran_list.map(bon => (
-                                            <span key={bon.id} className="pu-code-badge">
-                                                {bon.nomor} · {bon.tanggal}{bon.penerima_nama ? ` (${bon.penerima_nama})` : ''}
-                                            </span>
-                                        ))}
-                                    </div>
-                                </div>
-                            )}
                         </div>
 
                         <div className="pu-modal-footer">
-                            <button type="button" className="pu-btn soft" onClick={() => setShowDetailModal(false)}>
-                                Tutup
+                            <button
+                                type="button"
+                                className="pu-btn soft"
+                                onClick={() => handlePrintSPB(selectedReq)}
+                            >
+                                <Printer size={15} /> Cetak SPB
                             </button>
-
-                            {selectedReq.can_cancel && (
-                                <button
-                                    type="button"
-                                    className="pu-btn soft pu-btn-danger-text"
-                                    onClick={() => handleOpenCancelModal(selectedReq)}
-                                >
-                                    <Ban size={15} /> Batalkan Permintaan
-                                </button>
-                            )}
 
                             {selectedReq.can_approve && selectedReq.status === 'MENUNGGU' && (
                                 <>
                                     <button
                                         type="button"
-                                        className="pu-btn soft pu-btn-danger-text"
+                                        className="pu-btn"
+                                        style={{ background: '#e11d48', color: '#fff' }}
                                         onClick={() => handleOpenRejectModal(selectedReq)}
                                     >
                                         <X size={15} /> Tolak
@@ -1448,12 +1089,8 @@ export default function PermintaanUnit() {
                                 </>
                             )}
 
-                            <button
-                                type="button"
-                                className="pu-btn primary"
-                                onClick={() => handlePrintSPB(selectedReq)}
-                            >
-                                <Printer size={15} /> Cetak SPB
+                            <button type="button" className="pu-btn soft" onClick={() => setShowDetailModal(false)}>
+                                Tutup
                             </button>
                         </div>
                     </div>
@@ -1466,231 +1103,82 @@ export default function PermintaanUnit() {
             {/* ══════════════════════════════════════════════════════════════════════ */}
             {approveTarget && createPortal(
                 <div className="pu-modal-overlay" onClick={() => !approveSubmitting && setApproveTarget(null)}>
-                    <div className="pu-modal" style={{ maxWidth: '1040px' }} onClick={e => e.stopPropagation()}>
+                    <div className="pu-modal" style={{ maxWidth: '680px' }} onClick={e => e.stopPropagation()}>
                         <div className="pu-modal-header">
                             <div>
-                                <h3 className="pu-modal-title">
-                                    Verifikasi &amp; Setujui Permintaan
+                                <h3 style={{ margin: 0, fontSize: '17px', color: '#f8fafc' }}>
+                                    Verifikasi & Setujui Permintaan
                                 </h3>
-                                <div className="pu-modal-meta-row">
-                                    <span className="pu-modal-meta-code">{approveTarget.nomor}</span>
-                                    <span>Ruang: <strong>{approveTarget.ruang_nama}</strong></span>
-                                </div>
+                                <p style={{ margin: '2px 0 0', fontSize: '12px', color: '#94a3b8' }}>
+                                    {approveTarget.nomor} &bull; Ruang: <strong>{approveTarget.ruang_nama}</strong>
+                                </p>
                             </div>
-                            <button type="button" className="pu-modal-close" onClick={() => setApproveTarget(null)} aria-label="Tutup modal">
+                            <button type="button" className="pu-action-btn" onClick={() => setApproveTarget(null)}>
                                 <X size={16} />
                             </button>
                         </div>
 
                         <div className="pu-modal-body">
-                            <div className="pu-modal-meta-strip">
-                                <div className="pu-modal-meta-cell">
-                                    <span className="pu-modal-meta-label">Unit / Ruangan Pemohon</span>
-                                    <span className="pu-modal-meta-val" title={approveTarget.ruang_nama}>{approveTarget.ruang_nama}</span>
-                                </div>
-                                <div className="pu-modal-meta-cell">
-                                    <span className="pu-modal-meta-label">Tanggal Pengajuan</span>
-                                    <span className="pu-modal-meta-val pu-num-cell">{approveTarget.tanggal}</span>
-                                </div>
-                                <div className="pu-modal-meta-cell">
-                                    <span className="pu-modal-meta-label">Catatan dari Ruangan</span>
-                                    <span className="pu-modal-meta-val" title={approveTarget.catatan || '—'} style={{ fontWeight: approveTarget.catatan ? 500 : 400 }}>
-                                        {approveTarget.catatan || '—'}
-                                    </span>
-                                </div>
-                            </div>
-
-                            {approveTarget.concurrent_duplicate_count > 0 && (
-                                <ConcurrentApproverBanner
-                                    duplicateItems={approveTarget.concurrent_duplicate_items}
-                                    ruangNama={approveTarget.ruang_nama}
-                                />
-                            )}
+                            <p style={{ fontSize: '13px', color: '#cbd5e1', margin: 0 }}>
+                                Anda dapat menyesuaikan kuantitas yang disetujui jika stok gudang terbatas atau sesuai jatah kuota unit:
+                            </p>
 
                             <div className="pu-table-wrap">
                                 <table className="pu-table">
                                     <thead>
                                         <tr>
                                             <th>Barang</th>
-                                            <th style={{ textAlign: 'right' }}>Stok</th>
-                                            <th style={{ textAlign: 'right' }}>Minta</th>
-                                            <th style={{ width: '168px' }}>Keputusan</th>
-                                            <th style={{ width: '140px', textAlign: 'right' }}>Qty ACC</th>
-                                            <th style={{ width: '210px' }}>Keterangan</th>
+                                            <th style={{ textAlign: 'right' }}>Qty Minta</th>
+                                            <th style={{ width: '130px', textAlign: 'center' }}>Qty Disetujui</th>
+                                            <th>Satuan</th>
                                         </tr>
                                     </thead>
                                     <tbody>
-                                        {approveItems.map((it, idx) => {
-                                            const qtyVal = Number(it.qty_disetujui || 0);
-                                            const stokVal = Number(it.stok_tersedia || 0);
-                                            const isSetuju = it.keputusan === 'SETUJUI';
-                                            const isAjukan = it.keputusan === 'AJUKAN';
-                                            const isTolak = it.keputusan === 'TOLAK';
-                                            const isOverStock = isSetuju && qtyVal > stokVal;
-                                            const isBadZero = isSetuju && qtyVal <= 0;
-                                            const isMissingReason = isTolak && !String(it.catatan_verif || '').trim();
-                                            return (
-                                                <tr key={it.id}>
-                                                    <td>
-                                                        <strong>{it.barang_nama}</strong>
-                                                        <small style={{ display: 'block', color: 'var(--pu-muted)' }}>{it.barang_kode}</small>
-                                                        <ConcurrentItemInlineList entries={it.concurrent_active_requests} />
-                                                    </td>
-                                                    <td
-                                                        align="right"
-                                                        className="pu-num-cell"
-                                                        style={{ color: stokVal <= 0 ? '#f43f5e' : 'var(--pu-text)', fontWeight: 600 }}
-                                                    >
-                                                        {stokVal.toLocaleString('id-ID')} {it.satuan}
-                                                    </td>
-                                                    <td align="right" className="pu-num-cell">{Number(it.qty_minta).toLocaleString('id-ID')} {it.satuan}</td>
-                                                    <td>
-                                                        <div className="gdg-decision-group">
-                                                            {stokVal > 0 ? (
-                                                                <button
-                                                                    type="button"
-                                                                    className={`gdg-decision-btn setuju ${isSetuju ? 'active' : ''}`}
-                                                                    onClick={() => {
-                                                                        const next = [...approveItems];
-                                                                        next[idx].keputusan = 'SETUJUI';
-                                                                        if (!Number(next[idx].qty_disetujui)) {
-                                                                            next[idx].qty_disetujui = Math.min(next[idx].qty_minta, stokVal);
-                                                                        }
-                                                                        setApproveItems(next);
-                                                                    }}
-                                                                >
-                                                                    Setujui
-                                                                </button>
-                                                            ) : (
-                                                                <button
-                                                                    type="button"
-                                                                    className={`gdg-decision-btn ajukan ${isAjukan ? 'active' : ''}`}
-                                                                    onClick={() => {
-                                                                        const next = [...approveItems];
-                                                                        next[idx].keputusan = 'AJUKAN';
-                                                                        next[idx].qty_disetujui = 0;
-                                                                        setApproveItems(next);
-                                                                    }}
-                                                                >
-                                                                    Pengadaan
-                                                                </button>
-                                                            )}
-                                                            <button
-                                                                type="button"
-                                                                className={`gdg-decision-btn tolak ${isTolak ? 'active' : ''}`}
-                                                                onClick={() => {
-                                                                    const next = [...approveItems];
-                                                                    next[idx].keputusan = 'TOLAK';
-                                                                    next[idx].qty_disetujui = 0;
-                                                                    setApproveItems(next);
-                                                                }}
-                                                            >
-                                                                Tolak
-                                                            </button>
-                                                        </div>
-                                                    </td>
-                                                    <td align="right">
-                                                        <div className="pu-acc-qty-cell">
-                                                            <input
-                                                                type="number"
-                                                                min={isSetuju ? '0.001' : '0'}
-                                                                max={isSetuju ? stokVal : undefined}
-                                                                step="any"
-                                                                disabled={!isSetuju}
-                                                                className={`pu-acc-qty-input ${(isOverStock || isBadZero) ? 'overstock' : ''}`}
-                                                                style={{
-                                                                    color: isSetuju
-                                                                        ? ((isOverStock || isBadZero) ? '#f87171' : '#10b981')
-                                                                        : undefined,
-                                                                    borderColor: (isOverStock || isBadZero) ? '#f87171' : undefined,
-                                                                }}
-                                                                value={isSetuju ? it.qty_disetujui : 0}
-                                                                onChange={(e) => {
-                                                                    const next = [...approveItems];
-                                                                    next[idx].qty_disetujui = e.target.value;
-                                                                    setApproveItems(next);
-                                                                }}
-                                                            />
-                                                            <span className="pu-acc-qty-unit">{it.satuan}</span>
-                                                        </div>
-                                                        {isOverStock && (
-                                                            <small style={{ display: 'block', color: '#f87171', fontSize: '10.5px', marginTop: '3px' }}>
-                                                                Melebihi stok!
-                                                            </small>
-                                                        )}
-                                                    </td>
-                                                    <td>
-                                                        <input
-                                                            type="text"
-                                                            placeholder={isTolak ? 'Alasan ditolak (wajib)...' : 'Keterangan (opsional)...'}
-                                                            value={it.catatan_verif || ''}
-                                                            required={isTolak}
-                                                            onChange={(e) => {
-                                                                const next = [...approveItems];
-                                                                next[idx].catatan_verif = e.target.value;
-                                                                setApproveItems(next);
-                                                            }}
-                                                            className="pu-input-keterangan"
-                                                            style={{
-                                                                width: '100%',
-                                                                height: '36px',
-                                                                minHeight: '36px',
-                                                                borderRadius: '6px',
-                                                                fontSize: '12.5px',
-                                                                borderColor: isMissingReason ? '#f87171' : undefined
-                                                            }}
-                                                        />
-                                                    </td>
-                                                </tr>
-                                            );
-                                        })}
+                                        {approveItems.map((it, idx) => (
+                                            <tr key={it.id}>
+                                                <td>
+                                                    <strong>{it.barang_nama}</strong>
+                                                    <small style={{ display: 'block', color: '#94a3b8' }}>{it.barang_kode}</small>
+                                                </td>
+                                                <td align="right">{Number(it.qty_minta).toLocaleString('id-ID')}</td>
+                                                <td align="center">
+                                                    <input
+                                                        type="number"
+                                                        min="0"
+                                                        step="any"
+                                                        style={{
+                                                            width: '90px', padding: '6px 8px', borderRadius: '6px',
+                                                            border: '1px solid #7c3aed', background: 'rgba(124, 58, 237, 0.1)',
+                                                            color: '#f8fafc', textAlign: 'center', fontWeight: 700
+                                                        }}
+                                                        value={it.qty_disetujui}
+                                                        onChange={(e) => {
+                                                            const next = [...approveItems];
+                                                            next[idx].qty_disetujui = e.target.value;
+                                                            setApproveItems(next);
+                                                        }}
+                                                    />
+                                                </td>
+                                                <td>{it.satuan}</td>
+                                            </tr>
+                                        ))}
                                     </tbody>
                                 </table>
                             </div>
-
-                            <div className="pu-callout-neutral">
-                                Pengurangan qty yang disetujui (mis. minta 10, disetujui 4) langsung selesai tanpa membuat utang sisa. Item stok kosong dapat dipilih <strong>Pengadaan</strong> agar tetap tercatat menunggu stok masuk.
-                            </div>
-
-                            {approveItems.some(it => it.keputusan === 'SETUJUI' && (Number(it.qty_disetujui || 0) > Number(it.stok_tersedia || 0) || Number(it.qty_disetujui || 0) <= 0)) && (
-                                <div className="pu-alert-banner danger" style={{ marginTop: '10px' }}>
-                                    <AlertCircle size={16} color="#f87171" style={{ flexShrink: 0 }} />
-                                    <span>Pastikan setiap item yang dipilih <strong>Setujui</strong> memiliki kuantitas &gt; 0 dan tidak melebihi stok gudang.</span>
-                                </div>
-                            )}
                         </div>
 
-                        <div className="pu-approve-modal-footer">
+                        <div className="pu-modal-footer">
+                            <button type="button" className="pu-btn soft" onClick={() => setApproveTarget(null)}>
+                                Batal
+                            </button>
                             <button
                                 type="button"
-                                className="pu-btn pu-btn-tolak-outline"
-                                style={{ height: '36px', borderRadius: '6px' }}
-                                onClick={() => {
-                                    const target = approveTarget;
-                                    setApproveTarget(null);
-                                    handleOpenRejectModal(target);
-                                }}
+                                className="pu-btn primary"
+                                onClick={handleExecuteApprove}
+                                disabled={approveSubmitting}
                             >
-                                Tolak Semua
+                                <Check size={15} /> {approveSubmitting ? 'Memproses...' : 'Setujui Permintaan Unit'}
                             </button>
-                            <div className="pu-approve-modal-footer-right">
-                                <button type="button" className="pu-btn soft" style={{ height: '36px', borderRadius: '6px' }} onClick={() => setApproveTarget(null)}>
-                                    Batal
-                                </button>
-                                <button
-                                    type="button"
-                                    className="pu-btn primary"
-                                    style={{ height: '36px', borderRadius: '6px' }}
-                                    onClick={handleExecuteApprove}
-                                    disabled={
-                                        approveSubmitting ||
-                                        approveItems.some(it => it.keputusan === 'SETUJUI' && (Number(it.qty_disetujui || 0) > Number(it.stok_tersedia || 0) || Number(it.qty_disetujui || 0) <= 0)) ||
-                                        approveItems.some(it => it.keputusan === 'TOLAK' && !String(it.catatan_verif || '').trim())
-                                    }
-                                >
-                                    {approveSubmitting ? 'Menyimpan...' : 'Simpan Verifikasi'}
-                                </button>
-                            </div>
                         </div>
                     </div>
                 </div>,
@@ -1705,27 +1193,31 @@ export default function PermintaanUnit() {
                     <div className="pu-modal" style={{ maxWidth: '500px' }} onClick={e => e.stopPropagation()}>
                         <div className="pu-modal-header">
                             <div>
-                                <h3 className="pu-modal-title">
+                                <h3 style={{ margin: 0, fontSize: '17px', color: '#fb7185' }}>
                                     Tolak Permintaan Barang
                                 </h3>
-                                <div className="pu-modal-meta-row">
-                                    <span className="pu-modal-meta-code">{rejectTarget.nomor}</span>
-                                    <span>Ruang: <strong>{rejectTarget.ruang_nama}</strong></span>
-                                </div>
+                                <p style={{ margin: '2px 0 0', fontSize: '12px', color: '#94a3b8' }}>
+                                    {rejectTarget.nomor} — {rejectTarget.ruang_nama}
+                                </p>
                             </div>
-                            <button type="button" className="pu-modal-close" onClick={() => setRejectTarget(null)} aria-label="Tutup modal">
+                            <button type="button" className="pu-action-btn" onClick={() => setRejectTarget(null)}>
                                 <X size={16} />
                             </button>
                         </div>
 
                         <form onSubmit={handleExecuteReject}>
                             <div className="pu-modal-body">
-                                <label className="pu-form-label" style={{ display: 'block' }}>
+                                <label style={{ display: 'block', fontSize: '12px', fontWeight: 700, color: '#cbd5e1', marginBottom: '6px' }}>
                                     Alasan Penolakan *
                                 </label>
                                 <textarea
                                     rows="3"
-                                    className="pu-form-textarea"
+                                    style={{
+                                        width: '100%', padding: '10px 14px', borderRadius: '10px',
+                                        border: '1px solid rgba(255,255,255,0.12)', background: 'rgba(15,23,42,0.6)',
+                                        color: '#f8fafc', fontSize: '13px', outline: 'none', boxSizing: 'border-box',
+                                        resize: 'vertical'
+                                    }}
                                     placeholder="Masukkan alasan penolakan untuk unit pemohon..."
                                     value={rejectAlasan}
                                     onChange={e => setRejectAlasan(e.target.value)}
@@ -1739,10 +1231,11 @@ export default function PermintaanUnit() {
                                 </button>
                                 <button
                                     type="submit"
-                                    className="pu-btn danger"
+                                    className="pu-btn"
+                                    style={{ background: '#e11d48', color: '#fff' }}
                                     disabled={rejectSubmitting}
                                 >
-                                    {rejectSubmitting ? 'Menolak...' : 'Tolak Permintaan'}
+                                    <X size={15} /> {rejectSubmitting ? 'Menolak...' : 'Tolak Permintaan'}
                                 </button>
                             </div>
                         </form>
@@ -1759,20 +1252,20 @@ export default function PermintaanUnit() {
                     <div className="pu-modal" style={{ maxWidth: '480px' }} onClick={e => e.stopPropagation()}>
                         <div className="pu-modal-header">
                             <div>
-                                <h3 className="pu-modal-title">
+                                <h3 style={{ margin: 0, fontSize: '17px', color: '#f43f5e' }}>
                                     Hapus Permintaan Barang
                                 </h3>
-                                <p className="pu-modal-subtitle">
+                                <p style={{ margin: '2px 0 0', fontSize: '12px', color: '#94a3b8' }}>
                                     Tindakan ini tidak dapat dibatalkan
                                 </p>
                             </div>
-                            <button type="button" className="pu-modal-close" onClick={() => setDeleteTarget(null)} aria-label="Tutup modal">
+                            <button type="button" className="pu-action-btn" onClick={() => setDeleteTarget(null)}>
                                 <X size={16} />
                             </button>
                         </div>
 
                         <div className="pu-modal-body">
-                            <p className="pu-modal-desc" style={{ fontSize: '13.5px', lineHeight: 1.6 }}>
+                            <p style={{ fontSize: '13.5px', color: '#cbd5e1', margin: 0, lineHeight: 1.6 }}>
                                 Apakah Anda yakin ingin menghapus permohonan <strong>{deleteTarget.nomor}</strong> ({deleteTarget.ruang_nama})?
                             </p>
                         </div>
@@ -1783,87 +1276,18 @@ export default function PermintaanUnit() {
                             </button>
                             <button
                                 type="button"
-                                className="pu-btn danger"
+                                className="pu-btn"
+                                style={{ background: '#f43f5e', color: '#fff' }}
                                 onClick={handleExecuteDelete}
                                 disabled={deleteSubmitting}
                             >
-                                {deleteSubmitting ? 'Menghapus...' : 'Hapus Permanen'}
+                                <Trash2 size={15} /> {deleteSubmitting ? 'Menghapus...' : 'Hapus Permanen'}
                             </button>
                         </div>
                     </div>
                 </div>,
                 document.body
             )}
-
-            {/* ══════════════════════════════════════════════════════════════════════ */}
-            {/* MODAL 6: KONFIRMASI BATALKAN PERMINTAAN (UNIT / AMPRAHAN) */}
-            {/* ══════════════════════════════════════════════════════════════════════ */}
-            {cancelTarget && createPortal(
-                <div className="pu-modal-overlay" onClick={() => !cancelSubmitting && setCancelTarget(null)}>
-                    <div className="pu-modal" style={{ maxWidth: '500px' }} onClick={e => e.stopPropagation()}>
-                        <div className="pu-modal-header">
-                            <div>
-                                <h3 className="pu-modal-title">
-                                    Batalkan Permintaan Barang
-                                </h3>
-                                <div className="pu-modal-meta-row">
-                                    <span className="pu-modal-meta-code">{cancelTarget.nomor}</span>
-                                    <span>Ruang: <strong>{cancelTarget.ruang_nama}</strong></span>
-                                </div>
-                            </div>
-                            <button type="button" className="pu-modal-close" onClick={() => !cancelSubmitting && setCancelTarget(null)} aria-label="Tutup modal">
-                                <X size={16} />
-                            </button>
-                        </div>
-
-                        <form onSubmit={handleExecuteCancel}>
-                            <div className="pu-modal-body">
-                                <p className="pu-modal-desc" style={{ fontSize: '13px', marginBottom: '12px' }}>
-                                    Permintaan yang belum selesai diserahkan akan dibatalkan sehingga tidak lagi diproses oleh petugas gudang.
-                                </p>
-                                <label className="pu-form-label" style={{ display: 'block' }}>
-                                    Alasan Pembatalan *
-                                </label>
-                                <textarea
-                                    rows="3"
-                                    className="pu-form-textarea"
-                                    placeholder="Masukkan alasan pembatalan permintaan..."
-                                    value={cancelAlasan}
-                                    onChange={e => setCancelAlasan(e.target.value)}
-                                    required
-                                    autoFocus
-                                />
-                            </div>
-
-                            <div className="pu-modal-footer">
-                                <button type="button" className="pu-btn soft" onClick={() => setCancelTarget(null)} disabled={cancelSubmitting}>
-                                    Kembali
-                                </button>
-                                <button
-                                    type="submit"
-                                    className="pu-btn danger"
-                                    disabled={cancelSubmitting}
-                                >
-                                    {cancelSubmitting ? 'Membatalkan...' : 'Ya, Batalkan'}
-                                </button>
-                            </div>
-                        </form>
-                    </div>
-                </div>,
-                document.body
-            )}
-
-            <ConcurrentDuplicateConfirmModal
-                isOpen={Boolean(pendingDuplicateConfirm)}
-                ruangNama={pendingDuplicateConfirm?.ruangNama || ''}
-                duplicates={pendingDuplicateConfirm?.duplicates || []}
-                submitting={saving}
-                onCancel={() => setPendingDuplicateConfirm(null)}
-                onConfirm={() => {
-                    if (!pendingDuplicateConfirm) return;
-                    executeSubmitCreate(pendingDuplicateConfirm.payload, pendingDuplicateConfirm.effectiveRuangId);
-                }}
-            />
         </div>
     );
 }

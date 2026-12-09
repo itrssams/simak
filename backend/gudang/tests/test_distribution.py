@@ -809,6 +809,236 @@ class DistributionTestCase(TestCase):
         all_rows = res_all.data.get('results', res_all.data)
         self.assertEqual([r['jenis'] for r in all_rows], ['REV_OUT', 'OUT', 'IN'])
 
+    def test_serahkan_supports_zero_and_partial_qty_with_shortage_actions(self):
+        barang_b, _ = Barang.objects.get_or_create(
+            kode='B1-DIST-ZERO',
+            defaults={'nama': 'SPIDOL PAPAN TEST', 'golongan': self.gol, 'satuan_dasar': self.sat_pcs, 'merk': 'STD'},
+        )
+        StokLedger.objects.filter(barang=barang_b, reversal_of__isnull=False).delete()
+        StokLedger.objects.filter(barang=barang_b).delete()
+        StokSaldo.objects.filter(barang=barang_b).delete()
+
+        default_gudang = Gudang.get_default()
+        StockService.record_in(
+            barang=self.barang, gudang=default_gudang, qty=Decimal('20'), harga_unit=Decimal('2000'),
+            sumber_tipe='INIT', sumber_id='Z1', sumber_nomor='INIT-Z1', user=self.user_gudang,
+        )
+        StockService.record_in(
+            barang=barang_b, gudang=default_gudang, qty=Decimal('10'), harga_unit=Decimal('3000'),
+            sumber_tipe='INIT', sumber_id='Z2', sumber_nomor='INIT-Z2', user=self.user_gudang,
+        )
+
+        approver, _ = User.objects.get_or_create(
+            username='febri_zero_test',
+            defaults={'role': 'kepala_seksi', 'is_logistik': True},
+        )
+        approver.role = 'kepala_seksi'
+        approver.is_logistik = True
+        approver.save(update_fields=['role', 'is_logistik'])
+
+        client = APIClient()
+        client.force_authenticate(user=approver)
+
+        # Skenario A: 2 item disetujui, saat serahkan barang_b stok ternyata habis -> diisi 0 (TUTUP),
+        # barang utama diserahkan 5 -> Bon OUT hanya berisi barang utama, status dokumen SELESAI
+        req_a = DistributionService.create_permintaan(
+            ruang=self.ruang,
+            items_data=[
+                {'barang': self.barang, 'qty_minta': Decimal('5')},
+                {'barang': barang_b, 'qty_minta': Decimal('10')},
+            ],
+            user=self.user_unit,
+            auto_submit=True,
+        )
+        req_a = DistributionService.approve_permintaan(req_a, user=approver)
+        pi_a1 = req_a.items.get(barang=self.barang)
+        pi_a2 = req_a.items.get(barang=barang_b)
+
+        # No-op (semua 0 dengan SISAKAN) ditolak 400
+        res_noop = client.post(
+            f'/api/gudang/permintaan/{req_a.id}/serahkan/',
+            {
+                'penerima_nama': '',
+                'items': [
+                    {'permintaan_item': pi_a1.id, 'qty': 0, 'sisa_action': 'SISAKAN'},
+                    {'permintaan_item': pi_a2.id, 'qty': 0, 'sisa_action': 'SISAKAN'},
+                ],
+            },
+            format='json',
+        )
+        self.assertEqual(res_noop.status_code, 400)
+
+        res_a = client.post(
+            f'/api/gudang/permintaan/{req_a.id}/serahkan/',
+            {
+                'penerima_nama': 'Ns. Ani',
+                'items': [
+                    {'permintaan_item': pi_a1.id, 'qty': 5, 'sisa_action': 'SISAKAN'},
+                    {
+                        'permintaan_item': pi_a2.id,
+                        'qty': 0,
+                        'sisa_action': 'TUTUP',
+                        'alasan_sisa': 'Stok fisik spidol kosong saat penyerahan',
+                    },
+                ],
+            },
+            format='json',
+        )
+        self.assertEqual(res_a.status_code, 200, res_a.content)
+        self.assertIsNotNone(res_a.data['pengeluaran_id'])
+        self.assertEqual(res_a.data['permintaan']['status'], Permintaan.STATUS_SELESAI)
+        bon_a = Pengeluaran.objects.get(pk=res_a.data['pengeluaran_id'])
+        self.assertEqual(bon_a.items.count(), 1)
+        self.assertEqual(bon_a.items.first().barang_id, self.barang.id)
+        pi_a2.refresh_from_db()
+        self.assertEqual(pi_a2.status, PermintaanItem.STATUS_BATAL_PENGADAAN)
+        self.assertEqual(pi_a2.qty_disetujui, Decimal('0.000'))
+
+        # Skenario B: Penyerahan parsial (ACC 10, serah 4 karena stok kurang) + tutup sisa -> SELESAI dgn ACC disinkron ke 4
+        req_b = DistributionService.create_permintaan(
+            ruang=self.ruang,
+            items_data=[{'barang': barang_b, 'qty_minta': Decimal('10')}],
+            user=self.user_unit,
+            auto_submit=True,
+        )
+        req_b = DistributionService.approve_permintaan(req_b, user=approver)
+        pi_b = req_b.items.first()
+        res_b = client.post(
+            f'/api/gudang/permintaan/{req_b.id}/serahkan/',
+            {
+                'penerima_nama': 'Ns. Budi',
+                'items': [{'permintaan_item': pi_b.id, 'qty': 4, 'sisa_action': 'TUTUP'}],
+            },
+            format='json',
+        )
+        self.assertEqual(res_b.status_code, 200, res_b.content)
+        self.assertEqual(res_b.data['permintaan']['status'], Permintaan.STATUS_SELESAI)
+        pi_b.refresh_from_db()
+        self.assertEqual(pi_b.qty_disetujui, Decimal('4.000'))
+        self.assertEqual(pi_b.qty_dikeluarkan, Decimal('4.000'))
+        self.assertEqual(pi_b.status, PermintaanItem.STATUS_SELESAI)
+
+        # Skenario C: Semua item diserahkan 0 (tanpa penerima_nama) dialihkan ke PENGADAAN -> tidak terbit Bon OUT,
+        # status menjadi PROSES_SEBAGIAN, lalu bisa di-ACC susulan & diserahkan nanti
+        req_c = DistributionService.create_permintaan(
+            ruang=self.ruang,
+            items_data=[{'barang': barang_b, 'qty_minta': Decimal('6')}],
+            user=self.user_unit,
+            auto_submit=True,
+        )
+        req_c = DistributionService.approve_permintaan(req_c, user=approver)
+        pi_c = req_c.items.first()
+        res_c = client.post(
+            f'/api/gudang/permintaan/{req_c.id}/serahkan/',
+            {
+                'penerima_nama': '',
+                'items': [{'permintaan_item': pi_c.id, 'qty': 0, 'sisa_action': 'PENGADAAN'}],
+            },
+            format='json',
+        )
+        self.assertEqual(res_c.status_code, 200, res_c.content)
+        self.assertIsNone(res_c.data['pengeluaran_id'])
+        self.assertEqual(res_c.data['permintaan']['status'], Permintaan.STATUS_PROSES_SEBAGIAN)
+        pi_c.refresh_from_db()
+        self.assertEqual(pi_c.status, PermintaanItem.STATUS_SEDANG_DIAJUKAN)
+
+        # Cleanup
+        Pengeluaran.objects.filter(ruang=self.ruang).delete()
+        Permintaan.objects.filter(id__in=[req_a.id, req_b.id, req_c.id]).delete()
+        StokLedger.objects.filter(barang=barang_b, reversal_of__isnull=False).delete()
+        StokLedger.objects.filter(barang=barang_b).delete()
+        StokSaldo.objects.filter(barang=barang_b).delete()
+        barang_b.delete()
+
+    def test_cancel_item_approval_per_item_actions(self):
+        default_gudang = Gudang.get_default()
+        StockService.record_in(
+            barang=self.barang, gudang=default_gudang, qty=Decimal('15'), harga_unit=Decimal('2500'),
+            sumber_tipe='INIT', sumber_id='CA1', sumber_nomor='INIT-CA1', user=self.user_gudang,
+        )
+        approver, _ = User.objects.get_or_create(
+            username='febri_cancel_acc_test',
+            defaults={'role': 'kepala_seksi', 'is_logistik': True},
+        )
+        approver.role = 'kepala_seksi'
+        approver.is_logistik = True
+        approver.save(update_fields=['role', 'is_logistik'])
+
+        req = DistributionService.create_permintaan(
+            ruang=self.ruang,
+            items_data=[{'barang': self.barang, 'qty_minta': Decimal('8')}],
+            user=self.user_unit,
+            auto_submit=True,
+        )
+        req = DistributionService.approve_permintaan(req, user=approver)
+        pi = req.items.first()
+        self.assertEqual(req.status, Permintaan.STATUS_DISETUJUI)
+
+        client = APIClient()
+        # Non-logistik tidak berhak
+        client.force_authenticate(user=self.user_unit)
+        res_forbid = client.post(
+            f'/api/gudang/permintaan/{req.id}/cancel-item-approval/',
+            {'item_id': pi.id, 'action': 'KEMBALIKAN_MENUNGGU'},
+            format='json',
+        )
+        self.assertEqual(res_forbid.status_code, 403)
+
+        # Kembalikan item ke MENUNGGU ACC -> status Permintaan kembali ke MENUNGGU
+        client.force_authenticate(user=approver)
+        res_revert = client.post(
+            f'/api/gudang/permintaan/{req.id}/cancel-item-approval/',
+            {'item_id': pi.id, 'action': 'KEMBALIKAN_MENUNGGU', 'alasan': 'Cek ulang stok fisik'},
+            format='json',
+        )
+        self.assertEqual(res_revert.status_code, 200, res_revert.content)
+        self.assertEqual(res_revert.data['status'], Permintaan.STATUS_MENUNGGU)
+        self.assertEqual(res_revert.data['items'][0]['status'], PermintaanItem.STATUS_MENUNGGU)
+        self.assertTrue(res_revert.data['can_approve'])
+
+        # Setujui ulang 8, serahkan sebagian 3, lalu batalkan sisa via cancel-item-approval -> KEMBALIKAN_MENUNGGU ditolak,
+        # alihkan ke PENGADAAN berhasil lalu bisa ACC susulan tambahan 2
+        req.refresh_from_db()
+        req = DistributionService.approve_permintaan(req, user=approver)
+        res_part = client.post(
+            f'/api/gudang/permintaan/{req.id}/serahkan/',
+            {'penerima_nama': 'Ns. Cita', 'items': [{'permintaan_item': pi.id, 'qty': 3, 'sisa_action': 'SISAKAN'}]},
+            format='json',
+        )
+        self.assertEqual(res_part.status_code, 200)
+
+        res_bad_revert = client.post(
+            f'/api/gudang/permintaan/{req.id}/cancel-item-approval/',
+            {'item_id': pi.id, 'action': 'KEMBALIKAN_MENUNGGU'},
+            format='json',
+        )
+        self.assertEqual(res_bad_revert.status_code, 400)
+
+        res_proc = client.post(
+            f'/api/gudang/permintaan/{req.id}/cancel-item-approval/',
+            {'item_id': pi.id, 'action': 'PENGADAAN', 'alasan': 'Sisa menunggu stok datang'},
+            format='json',
+        )
+        self.assertEqual(res_proc.status_code, 200, res_proc.content)
+        self.assertEqual(res_proc.data['status'], Permintaan.STATUS_PROSES_SEBAGIAN)
+        pi.refresh_from_db()
+        self.assertEqual(pi.status, PermintaanItem.STATUS_SEDANG_DIAJUKAN)
+        self.assertEqual(pi.qty_dikeluarkan, Decimal('3.000'))
+
+        # ACC susulan sisa 2 -> total qty_disetujui menjadi 3 + 2 = 5 -> sisa serah = 2
+        res_followup = client.post(
+            f'/api/gudang/permintaan/{req.id}/approve-followup/',
+            {'items': [{'id': pi.id, 'keputusan': 'SETUJUI', 'qty_disetujui': 2}]},
+            format='json',
+        )
+        self.assertEqual(res_followup.status_code, 200, res_followup.content)
+        pi.refresh_from_db()
+        self.assertEqual(pi.qty_disetujui, Decimal('5.000'))
+        self.assertEqual(res_followup.data['items'][0]['sisa_belum_serah'], 2.0)
+
+        Pengeluaran.objects.filter(ruang=self.ruang).delete()
+        Permintaan.objects.filter(id=req.id).delete()
+
 
 class DistributionStatusFilterTests(SimpleTestCase):
     def test_apply_status_filter_expands_belum_selesai_alias(self):
