@@ -2452,6 +2452,194 @@ class AsetAndPerbaikanTests(APITestCase):
             )
             self.assertEqual(res_patch.status_code, status.HTTP_200_OK, res_patch.content)
 
+    def test_compress_uploaded_aset_image_shrinks_oversized_and_preserves_pdf_and_tiny(self):
+        from .services import compress_uploaded_aset_image
+
+        big_buf = BytesIO()
+        Image.new('RGB', (2400, 1200), color='navy').save(big_buf, format='BMP')
+        raw_bmp = big_buf.getvalue()
+        uploaded_bmp = SimpleUploadedFile('alat_besar.bmp', raw_bmp, content_type='image/bmp')
+
+        compressed = compress_uploaded_aset_image(uploaded_bmp)
+        self.assertTrue(compressed.name.endswith('.jpg'))
+        compressed_bytes = compressed.read()
+        self.assertLess(len(compressed_bytes), len(raw_bmp))
+        with Image.open(BytesIO(compressed_bytes)) as out_img:
+            self.assertLessEqual(max(out_img.size), 1920)
+            self.assertEqual(out_img.format, 'JPEG')
+
+        tiny_buf = BytesIO()
+        Image.new('RGB', (64, 64), color='blue').save(tiny_buf, format='JPEG', quality=80)
+        tiny_file = SimpleUploadedFile('kecil.jpg', tiny_buf.getvalue(), content_type='image/jpeg')
+        self.assertIs(compress_uploaded_aset_image(tiny_file), tiny_file)
+
+        pdf_file = SimpleUploadedFile('manual.pdf', b'%PDF-1.4\n%test-doc\n', content_type='application/pdf')
+        self.assertIs(compress_uploaded_aset_image(pdf_file), pdf_file)
+
+    def test_aset_create_and_kelayakan_avoid_duplicate_disk_files(self):
+        import os
+
+        with tempfile.TemporaryDirectory() as tmp_media, override_settings(MEDIA_ROOT=tmp_media):
+            self.client.force_authenticate(user=self.admin)
+            img_buf = BytesIO()
+            Image.new('RGB', (400, 400), color='teal').save(img_buf, format='BMP')
+            raw_bytes = img_buf.getvalue()
+
+            res_create = self.client.post(
+                '/api/aset/aset/',
+                {
+                    'jenis': self.jenis.id,
+                    'deskripsi': 'Monitor Pasien Single Copy',
+                    'merk': 'Mindray',
+                    'spesifikasi': 'ICU',
+                    'unit': self.unit.id,
+                    'ruangan': self.ruangan.id,
+                    'lokasi_teks': 'Ruang ICU 1',
+                    'status_kelayakan': 'A',
+                    'status_aset': 'aktif',
+                    'status_kepemilikan': 'milik_rs',
+                    'foto_awal': SimpleUploadedFile('awal.bmp', raw_bytes, content_type='image/bmp'),
+                    'foto_terkini': SimpleUploadedFile('terkini_sama.bmp', raw_bytes, content_type='image/bmp'),
+                },
+                format='multipart',
+            )
+            self.assertEqual(res_create.status_code, status.HTTP_201_CREATED, res_create.content)
+            aset = Aset.objects.get(pk=res_create.data['id'])
+            self.assertTrue(aset.foto_awal.name.endswith('.jpg'))
+            self.assertEqual(aset.foto.name, aset.foto_awal.name)
+            self.assertEqual(aset.foto_terkini.name, aset.foto_awal.name)
+
+            files_after_create = [
+                os.path.join(root, fname)
+                for root, _, fnames in os.walk(tmp_media)
+                for fname in fnames
+            ]
+            self.assertEqual(len(files_after_create), 1)
+
+            kelayakan_buf = BytesIO()
+            Image.new('RGB', (400, 400), color='orange').save(kelayakan_buf, format='BMP')
+            res_kel = self.client.post(
+                f'/api/aset/aset/{aset.id}/update_kelayakan/',
+                {
+                    'status_kelayakan': 'B',
+                    'catatan': 'Kondisi baik setelah kalibrasi',
+                    'foto': SimpleUploadedFile('kelayakan.bmp', kelayakan_buf.getvalue(), content_type='image/bmp'),
+                },
+                format='multipart',
+            )
+            self.assertEqual(res_kel.status_code, status.HTTP_200_OK, res_kel.content)
+            aset.refresh_from_db()
+            latest_riwayat = AsetRiwayat.objects.filter(aset=aset).order_by('-id').first()
+            self.assertIsNotNone(latest_riwayat)
+            self.assertNotEqual(aset.foto_terkini.name, aset.foto_awal.name)
+            self.assertEqual(aset.foto.name, aset.foto_terkini.name)
+            self.assertEqual(latest_riwayat.foto.name, aset.foto_terkini.name)
+
+            files_after_kelayakan = [
+                os.path.join(root, fname)
+                for root, _, fnames in os.walk(tmp_media)
+                for fname in fnames
+            ]
+            self.assertEqual(len(files_after_kelayakan), 2)
+
+    def test_optimize_aset_media_dry_run_and_apply(self):
+        import os
+        from io import StringIO
+        from django.core.management import call_command
+
+        with tempfile.TemporaryDirectory() as tmp_media, override_settings(MEDIA_ROOT=tmp_media):
+            for sub in ('aset/foto_awal', 'aset/foto', 'aset/foto_terkini', 'aset/perbaikan', 'aset/dokumen'):
+                os.makedirs(os.path.join(tmp_media, *sub.split('/')), exist_ok=True)
+
+            dup_buf = BytesIO()
+            Image.new('RGB', (320, 240), color='purple').save(dup_buf, format='JPEG', quality=82)
+            dup_bytes = dup_buf.getvalue()
+
+            path_awal = 'aset/foto_awal/DUP_A.jpg'
+            path_foto = 'aset/foto/DUP_B.jpg'
+            path_terkini = 'aset/foto_terkini/DUP_C.jpg'
+            for rel_p in (path_awal, path_foto, path_terkini):
+                with open(os.path.join(tmp_media, *rel_p.split('/')), 'wb') as fp:
+                    fp.write(dup_bytes)
+
+            aset = Aset.objects.create(
+                kode_aset='OPT-TEST-0001',
+                jenis=self.jenis,
+                deskripsi='Aset Duplikat Lama',
+                merk='Omron',
+                unit=self.unit,
+                ruangan=self.ruangan,
+                status_kelayakan='A',
+                status_aset='aktif',
+                status_kepemilikan='milik_rs',
+                foto_awal=path_awal,
+                foto=path_foto,
+                foto_terkini=path_terkini,
+            )
+
+            oversized_buf = BytesIO()
+            Image.new('RGB', (2400, 1200), color='crimson').save(oversized_buf, format='BMP')
+            bmp_rel = 'aset/perbaikan/RUSAK_1.bmp'
+            with open(os.path.join(tmp_media, *bmp_rel.split('/')), 'wb') as fp:
+                fp.write(oversized_buf.getvalue())
+
+            perbaikan = AsetPerbaikan.objects.create(
+                aset=aset,
+                pelapor=self.staff,
+                rincian_kerusakan='Layar buram',
+                foto_kerusakan=bmp_rel,
+            )
+
+            pdf_rel = 'aset/dokumen/SK_REKAM.pdf'
+            pdf_bytes = b'%PDF-1.4\n%sertifikat\n'
+            with open(os.path.join(tmp_media, *pdf_rel.split('/')), 'wb') as fp:
+                fp.write(pdf_bytes)
+            dok = AsetDokumen.objects.create(
+                aset=aset,
+                judul='Sertifikat Kalibrasi',
+                diunggah_oleh=self.admin,
+                file=pdf_rel,
+            )
+
+            out_dry = StringIO()
+            call_command('optimize_aset_media', '--dry-run', stdout=out_dry)
+            self.assertIn('DRY-RUN', out_dry.getvalue())
+            self.assertTrue(os.path.isfile(os.path.join(tmp_media, *path_foto.split('/'))))
+            self.assertTrue(os.path.isfile(os.path.join(tmp_media, *bmp_rel.split('/'))))
+            aset.refresh_from_db()
+            self.assertEqual(aset.foto.name, path_foto)
+
+            out_live = StringIO()
+            call_command('optimize_aset_media', stdout=out_live)
+            self.assertIn('SELESAI', out_live.getvalue())
+
+            aset.refresh_from_db()
+            perbaikan.refresh_from_db()
+            dok.refresh_from_db()
+
+            # Semua field identik kini mengarah ke canonical path_awal & duplikat di disk terhapus
+            self.assertEqual(aset.foto_awal.name, path_awal)
+            self.assertEqual(aset.foto.name, path_awal)
+            self.assertEqual(aset.foto_terkini.name, path_awal)
+            self.assertTrue(os.path.isfile(os.path.join(tmp_media, *path_awal.split('/'))))
+            self.assertFalse(os.path.exists(os.path.join(tmp_media, *path_foto.split('/'))))
+            self.assertFalse(os.path.exists(os.path.join(tmp_media, *path_terkini.split('/'))))
+
+            # Gambar oversized terkonversi ke JPEG <= 1920px & file .bmp lama terhapus
+            self.assertEqual(perbaikan.foto_kerusakan.name, 'aset/perbaikan/RUSAK_1.jpg')
+            self.assertFalse(os.path.exists(os.path.join(tmp_media, *bmp_rel.split('/'))))
+            jpg_abs = os.path.join(tmp_media, *perbaikan.foto_kerusakan.name.split('/'))
+            self.assertTrue(os.path.isfile(jpg_abs))
+            with Image.open(jpg_abs) as opt_img:
+                self.assertEqual(opt_img.format, 'JPEG')
+                self.assertLessEqual(max(opt_img.size), 1920)
+
+            # Dokumen non-gambar (PDF) tetap utuh
+            self.assertEqual(dok.file.name, pdf_rel)
+            with open(os.path.join(tmp_media, *pdf_rel.split('/')), 'rb') as fp:
+                self.assertEqual(fp.read(), pdf_bytes)
+
+
 
 
 

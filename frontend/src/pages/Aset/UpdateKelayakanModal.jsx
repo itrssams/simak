@@ -4,6 +4,7 @@ import { X, CheckCircle, CheckCircle2, Camera, Trash2, AlertTriangle, Save } fro
 import api from '../../api/axiosConfig';
 import { useToast } from '../../context/ToastContext';
 import useBodyScrollLock from './useBodyScrollLock';
+import { prepareAsetImageFile } from './asetFormat';
 import './Aset.css';
 
 const KELAYAKAN_OPTIONS = [
@@ -85,15 +86,20 @@ export default function UpdateKelayakanModal({ aset, isOpen, onClose, onSuccess 
 
     if (!isOpen || !aset) return null;
 
-    const handleFileChange = (e) => {
-        const file = e.target.files[0];
-        if (file) {
-            setFotoFile(file);
-            setFotoPreview(prev => {
-                if (prev && prev.startsWith('blob:')) URL.revokeObjectURL(prev);
-                return URL.createObjectURL(file);
-            });
+    const handleFileChange = async (e) => {
+        const rawFile = e.target.files?.[0];
+        if (!rawFile) return;
+        const { file, error } = await prepareAsetImageFile(rawFile);
+        if (error || !file) {
+            toast.error(error || 'Format foto tidak valid.');
+            if (fotoInputRef.current) fotoInputRef.current.value = '';
+            return;
         }
+        setFotoFile(file);
+        setFotoPreview(prev => {
+            if (prev && prev.startsWith('blob:')) URL.revokeObjectURL(prev);
+            return URL.createObjectURL(file);
+        });
     };
 
     const handleRemoveFoto = (e) => {

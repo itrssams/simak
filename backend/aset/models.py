@@ -326,11 +326,17 @@ class Aset(models.Model):
         verbose_name_plural = 'Master Aset'
 
     def save(self, *args, **kwargs):
-        if self.foto and not self.foto_awal:
-            self.foto_awal = self.foto
-        elif self.foto_awal and not self.foto:
-            self.foto = self.foto_awal
+        update_fields = kwargs.get('update_fields')
+        should_sync = update_fields is None or ('foto' in update_fields or 'foto_awal' in update_fields)
+        sync_to_foto = bool(should_sync and self.foto_awal and not self.foto)
+        sync_to_foto_awal = bool(should_sync and self.foto and not self.foto_awal)
         super().save(*args, **kwargs)
+        if sync_to_foto and self.foto_awal and self.foto_awal.name:
+            self.foto = self.foto_awal.name
+            type(self).objects.filter(pk=self.pk).update(foto=self.foto_awal.name)
+        elif sync_to_foto_awal and self.foto and self.foto.name:
+            self.foto_awal = self.foto.name
+            type(self).objects.filter(pk=self.pk).update(foto_awal=self.foto.name)
 
     def __str__(self):
         return f'{self.kode_aset} - {self.deskripsi} ({self.lokasi_teks or self.unit.nama})'

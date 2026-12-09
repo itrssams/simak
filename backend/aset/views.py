@@ -38,6 +38,7 @@ from .services import (
     sync_kode_aset_for_asset_change,
     _resolve_kode_aset_year,
     add_months,
+    compress_uploaded_aset_image,
 )
 
 
@@ -626,17 +627,19 @@ class AsetViewSet(viewsets.ModelViewSet):
         status_baru = serializer.validated_data['status_kelayakan']
         rekomendasi = serializer.validated_data.get('rekomendasi_tindakan', '')
         catatan = serializer.validated_data.get('catatan', '')
-        foto = request.FILES.get('foto')
+        foto = compress_uploaded_aset_image(request.FILES.get('foto'))
 
         status_lama = aset.status_kelayakan
         aset.status_kelayakan = status_baru
         if 'rekomendasi_tindakan' in serializer.validated_data:
             aset.rekomendasi_tindakan = serializer.validated_data['rekomendasi_tindakan']
         if foto:
-            aset.foto = foto
             aset.foto_terkini = foto
         aset.updated_by = request.user
         aset.save()
+        if foto and aset.foto_terkini and aset.foto_terkini.name:
+            aset.foto = aset.foto_terkini.name
+            aset.save(update_fields=['foto'])
 
         catat_riwayat_kelayakan(
             aset=aset,
@@ -644,7 +647,7 @@ class AsetViewSet(viewsets.ModelViewSet):
             user=request.user,
             status_lama=status_lama,
             catatan=catatan or f'Status kelayakan diubah dari {status_lama} ke {status_baru} oleh {request.user.get_full_name() or request.user.username}',
-            foto=foto
+            foto=aset.foto_terkini.name if foto and aset.foto_terkini else None,
         )
 
         detail_serializer = AsetDetailSerializer(aset, context={'request': request})
@@ -1296,7 +1299,7 @@ class AsetPerbaikanViewSet(viewsets.ModelViewSet):
         tindak_lanjut_berikutnya = data.get('tindak_lanjut_berikutnya', '')
         catatan_penutupan = data.get('catatan_penutupan', '')
         tanggal_selesai = data.get('tanggal_selesai') or timezone.now().date()
-        foto_setelah = request.FILES.get('foto_setelah_perbaikan')
+        foto_setelah = compress_uploaded_aset_image(request.FILES.get('foto_setelah_perbaikan'))
 
         status_sebelum = perbaikan.status_perbaikan
         perbaikan.status_perbaikan = 'selesai'
@@ -1669,7 +1672,7 @@ class AsetPemeliharaanViewSet(viewsets.ModelViewSet):
         nomor_sertifikat = (vdata.get('nomor_sertifikat') or pemeliharaan.nomor_sertifikat or '').strip()
         biaya = vdata.get('biaya') if vdata.get('biaya') is not None else pemeliharaan.biaya
         catatan = (vdata.get('catatan') or '').strip()
-        lampiran_file = request.FILES.get('lampiran')
+        lampiran_file = compress_uploaded_aset_image(request.FILES.get('lampiran'))
         buat_berikutnya = vdata.get('buat_jadwal_berikutnya', True)
         simpan_ke_dokumen = vdata.get('simpan_ke_dokumen', True)
 
@@ -1953,7 +1956,7 @@ class AsetMutasiViewSet(viewsets.ModelViewSet):
         mutasi.disetujui_oleh = request.user
         mutasi.disetujui_at = timezone.now()
         mutasi.catatan_persetujuan = catatan
-        foto_st = request.FILES.get('foto_serah_terima')
+        foto_st = compress_uploaded_aset_image(request.FILES.get('foto_serah_terima'))
 
         if langsung_selesai:
             _complete_mutasi_transfer(mutasi, request.user, tanggal_serah_terima=tgl_st, foto_serah_terima=foto_st)
@@ -1985,7 +1988,7 @@ class AsetMutasiViewSet(viewsets.ModelViewSet):
             except ValueError:
                 return Response({'tanggal_serah_terima': 'Format tanggal serah terima tidak valid.'}, status=status.HTTP_400_BAD_REQUEST)
 
-        foto_st = request.FILES.get('foto_serah_terima')
+        foto_st = compress_uploaded_aset_image(request.FILES.get('foto_serah_terima'))
         _complete_mutasi_transfer(mutasi, user, tanggal_serah_terima=tgl_st, foto_serah_terima=foto_st)
         return Response(AsetMutasiSerializer(mutasi, context={'request': request}).data)
 
@@ -2138,7 +2141,7 @@ class AsetPeminjamanViewSet(viewsets.ModelViewSet):
         pjm.disetujui_oleh = request.user
         pjm.disetujui_at = timezone.now()
         pjm.catatan_persetujuan = (request.data.get('catatan_persetujuan') or '').strip()
-        foto_pinjam = request.FILES.get('foto_pinjam')
+        foto_pinjam = compress_uploaded_aset_image(request.FILES.get('foto_pinjam'))
         if foto_pinjam:
             pjm.foto_pinjam = foto_pinjam
         pjm.save()
@@ -2184,7 +2187,7 @@ class AsetPeminjamanViewSet(viewsets.ModelViewSet):
         tgl_kembali = vdata.get('tanggal_kembali_aktual') or timezone.now().date()
         kondisi_kembali = vdata['kondisi_kembali']
         catatan_kembali = (vdata.get('catatan_kembali') or '').strip()
-        foto_kembali = request.FILES.get('foto_kembali')
+        foto_kembali = compress_uploaded_aset_image(request.FILES.get('foto_kembali'))
 
         pjm.status = 'dikembalikan'
         pjm.tanggal_kembali_aktual = tgl_kembali

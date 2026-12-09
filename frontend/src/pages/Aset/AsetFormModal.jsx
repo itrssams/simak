@@ -8,7 +8,7 @@ import DateField from '../../components/DateField';
 import SearchableSelect from '../../components/SearchableSelect';
 import useBodyScrollLock from './useBodyScrollLock';
 import { isAsetManagerUser, getUserUnitId, getAccessibleUnitIds } from './asetPermissions';
-import { formatRupiahDisplay, handleRupiahInputChange } from './asetFormat';
+import { formatRupiahDisplay, handleRupiahInputChange, prepareAsetImageFile } from './asetFormat';
 import './Aset.css';
 import resolveMediaUrl from '../../utils/resolveMediaUrl';
 
@@ -225,6 +225,7 @@ export default function AsetFormModal({ isOpen, onClose, onSuccess, initialData 
     const fotoTerkiniInputRef = useRef(null);
 
     const [loading, setLoading] = useState(false);
+    const [compressingCount, setCompressingCount] = useState(0);
     const [submitError, setSubmitError] = useState('');
     const [showNewRoomBox, setShowNewRoomBox] = useState(false);
     const [newRoomName, setNewRoomName] = useState('');
@@ -701,21 +702,29 @@ export default function AsetFormModal({ isOpen, onClose, onSuccess, initialData 
         }
     };
 
-    const handleFotoAwalChange = (e) => {
-        const file = e.target.files[0];
-        if (file) {
-            setFotoAwalFile(file);
-            setFotoAwalPreview(URL.createObjectURL(file));
+    const handleFotoChange = async (e, setFile, setPreview, inputRef) => {
+        const rawFile = e.target.files?.[0];
+        if (!rawFile) return;
+        setCompressingCount(c => c + 1);
+        try {
+            const { file, error } = await prepareAsetImageFile(rawFile);
+            if (error || !file) {
+                toast.error(error || 'Format foto tidak valid.');
+                if (inputRef.current) inputRef.current.value = '';
+                return;
+            }
+            setFile(file);
+            setPreview(prev => {
+                if (prev && prev.startsWith('blob:')) URL.revokeObjectURL(prev);
+                return URL.createObjectURL(file);
+            });
+        } finally {
+            setCompressingCount(c => Math.max(0, c - 1));
         }
     };
 
-    const handleFotoTerkiniChange = (e) => {
-        const file = e.target.files[0];
-        if (file) {
-            setFotoTerkiniFile(file);
-            setFotoTerkiniPreview(URL.createObjectURL(file));
-        }
-    };
+    const handleFotoAwalChange = (e) => handleFotoChange(e, setFotoAwalFile, setFotoAwalPreview, fotoAwalInputRef);
+    const handleFotoTerkiniChange = (e) => handleFotoChange(e, setFotoTerkiniFile, setFotoTerkiniPreview, fotoTerkiniInputRef);
 
     const handleRemoveFotoAwal = (e) => {
         e.stopPropagation();
@@ -831,7 +840,6 @@ export default function AsetFormModal({ isOpen, onClose, onSuccess, initialData 
 
             if (fotoAwalFile) {
                 data.append('foto_awal', fotoAwalFile);
-                data.append('foto', fotoAwalFile);
             }
             if (fotoTerkiniFile) {
                 data.append('foto_terkini', fotoTerkiniFile);
@@ -1770,9 +1778,9 @@ export default function AsetFormModal({ isOpen, onClose, onSuccess, initialData 
                         <button type="button" className="btn-aset btn-aset-secondary" onClick={onClose} disabled={loading}>
                             Batal
                         </button>
-                        <button type="submit" className="btn-aset btn-aset-primary" disabled={loading}>
+                        <button type="submit" className="btn-aset btn-aset-primary" disabled={loading || compressingCount > 0}>
                             <Save size={14} />
-                            {loading ? 'Menyimpan...' : (isEdit ? 'Simpan Perubahan' : 'Daftarkan Aset')}
+                            {compressingCount > 0 ? 'Mengompres foto...' : (loading ? 'Menyimpan...' : (isEdit ? 'Simpan Perubahan' : 'Daftarkan Aset'))}
                         </button>
                     </div>
                 </form>

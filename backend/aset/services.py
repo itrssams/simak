@@ -1,7 +1,10 @@
 import calendar
+import hashlib
 import re
+from io import BytesIO
 from datetime import date
 from decimal import Decimal, ROUND_HALF_UP
+from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import transaction
 from django.utils import timezone
 from .models import Aset, AsetKategori, AsetRiwayat
@@ -786,6 +789,119 @@ LOCAL_HOSPITAL_DICTIONARY = [
         'keywords': ['genset', 'generator', 'listrik darurat', 'cummins', 'perkins', 'kva']
     }
 ]
+
+def compute_file_sha256(file_obj):
+    """Hitung SHA-256 file-like object secara aman sambil mengembalikan posisi seek ke 0."""
+    if not file_obj or not hasattr(file_obj, 'read'):
+        return None
+    pos = None
+    try:
+        if hasattr(file_obj, 'tell'):
+            pos = file_obj.tell()
+        if hasattr(file_obj, 'seek'):
+            file_obj.seek(0)
+        h = hashlib.sha256()
+        if hasattr(file_obj, 'chunks'):
+            for chunk in file_obj.chunks():
+                h.update(chunk)
+        else:
+            while True:
+                chunk = file_obj.read(65536)
+                if not chunk:
+                    break
+                h.update(chunk)
+        return h.hexdigest()
+    except Exception:
+        return None
+    finally:
+        try:
+            if hasattr(file_obj, 'seek'):
+                file_obj.seek(0 if pos is None else pos)
+        except Exception:
+            pass
+
+
+def compress_existing_image_bytes(raw_bytes, max_size_kb=500, max_dim=1920, quality=78, min_skip_kb=250):
+    """
+    Kompres bytes gambar ke JPEG teroptimasi (maks dimensi & ukuran target).
+    Mengembalikan tuple (new_bytes_or_None, was_compressed).
+    """
+    if not raw_bytes:
+        return None, False
+    try:
+        from PIL import Image, ImageOps
+
+        with Image.open(BytesIO(raw_bytes)) as img:
+            orig_w, orig_h = img.size
+            orig_fmt = (img.format or '').upper()
+            orig_size = len(raw_bytes)
+            too_large = orig_size > (min_skip_kb * 1024)
+            too_big_dim = max(orig_w, orig_h) > max_dim
+            always_convert_fmt = orig_fmt in ('BMP', 'TIFF', 'MPO')
+            if not too_large and not too_big_dim and not always_convert_fmt:
+                return None, False
+
+            img = ImageOps.exif_transpose(img)
+            if max(img.size) > max_dim:
+                img.thumbnail((max_dim, max_dim), Image.Resampling.LANCZOS)
+
+            if img.mode in ('RGBA', 'LA', 'P'):
+                rgba = img.convert('RGBA')
+                bg = Image.new('RGB', rgba.size, (255, 255, 255))
+                bg.paste(rgba, mask=rgba.split()[-1])
+                img = bg
+            elif img.mode != 'RGB':
+                img = img.convert('RGB')
+
+            def _encode(q):
+                out = BytesIO()
+                img.save(out, format='JPEG', quality=q, optimize=True)
+                return out.getvalue()
+
+            compressed_bytes = _encode(quality)
+            target_bytes = max_size_kb * 1024
+            if len(compressed_bytes) > target_bytes and quality > 62:
+                compressed_bytes = _encode(62)
+
+            if len(compressed_bytes) < orig_size or too_big_dim or always_convert_fmt:
+                return compressed_bytes, True
+            return None, False
+    except Exception:
+        return None, False
+
+
+def compress_uploaded_aset_image(uploaded_file, max_size_kb=500, max_dim=1920, quality=78):
+    """
+    Kompres UploadedFile gambar baru sebelum disimpan ke disk agar tidak menyisakan file ganda.
+    Aman untuk file non-gambar (PDF/dokumen) dan FieldFile yang sudah tersimpan.
+    """
+    if not uploaded_file or not hasattr(uploaded_file, 'read'):
+        return uploaded_file
+    if getattr(uploaded_file, '_committed', False):
+        return uploaded_file
+
+    try:
+        if hasattr(uploaded_file, 'seek'):
+            uploaded_file.seek(0)
+        raw_bytes = uploaded_file.read()
+        if hasattr(uploaded_file, 'seek'):
+            uploaded_file.seek(0)
+    except Exception:
+        return uploaded_file
+
+    compressed_bytes, did_compress = compress_existing_image_bytes(
+        raw_bytes,
+        max_size_kb=max_size_kb,
+        max_dim=max_dim,
+        quality=quality,
+    )
+    if not did_compress or not compressed_bytes:
+        return uploaded_file
+
+    orig_name = os.path.basename(getattr(uploaded_file, 'name', '') or 'foto.jpg')
+    stem = os.path.splitext(orig_name)[0] or 'foto'
+    return SimpleUploadedFile(f'{stem}.jpg', compressed_bytes, content_type='image/jpeg')
+
 
 AI_SUGGESTION_CACHE = {}
 

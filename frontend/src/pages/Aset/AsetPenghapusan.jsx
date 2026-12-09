@@ -26,6 +26,7 @@ import {
     isFinancialViewerUser,
     getAccessibleUnitIds,
 } from './asetPermissions';
+import { prepareAsetImageFile } from './asetFormat';
 import './Aset.css';
 
 const ALASAN_OPTIONS = [
@@ -1049,7 +1050,19 @@ export default function AsetPenghapusan() {
                                 </div>
                                 <div className="aset-form-group">
                                     <label className="aset-form-label">Upload Berita Acara / Foto Bukti Pemusnahan</label>
-                                    <input type="file" accept="image/*,.pdf" className="aset-form-input" onChange={e => setEksekusiFile(e.target.files?.[0] || null)} />
+                                    <input
+                                        type="file"
+                                        accept="image/*,.pdf"
+                                        className="aset-form-input"
+                                        onChange={async e => {
+                                            const inputEl = e.target;
+                                            const rawFile = inputEl.files?.[0];
+                                            if (!rawFile) { setEksekusiFile(null); return; }
+                                            const { file, error } = await prepareAsetImageFile(rawFile, { allowDocument: true });
+                                            if (error || !file) { toast.error(error || 'File tidak valid.'); inputEl.value = ''; return; }
+                                            setEksekusiFile(file);
+                                        }}
+                                    />
                                 </div>
                                 <label style={{ display: 'flex', gap: '8px', alignItems: 'center', marginBottom: '10px', fontSize: '12.5px', cursor: 'pointer' }}>
                                     <input

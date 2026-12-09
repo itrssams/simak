@@ -12,6 +12,7 @@ import { useToast } from '../../context/ToastContext';
 import DateField from '../../components/DateField';
 import useBodyScrollLock from './useBodyScrollLock';
 import { isAsetManagerUser, canHandleAsetPerbaikanUser } from './asetPermissions';
+import { prepareAsetImageFile } from './asetFormat';
 import resolveMediaUrl from '../../utils/resolveMediaUrl';
 import './Aset.css';
 
@@ -989,7 +990,14 @@ export default function AsetDetailModal({ asetId, isOpen, onClose, isFinancialVi
                                                         type="file"
                                                         className="aset-form-input"
                                                         accept=".pdf,.jpg,.jpeg,.png,.webp,.doc,.docx,.xls,.xlsx"
-                                                        onChange={e => setDocFile(e.target.files?.[0] || null)}
+                                                        onChange={async e => {
+                                                            const inputEl = e.target;
+                                                            const rawFile = inputEl.files?.[0];
+                                                            if (!rawFile) { setDocFile(null); return; }
+                                                            const { file, error } = await prepareAsetImageFile(rawFile, { allowDocument: true });
+                                                            if (error || !file) { toast.error(error || 'File tidak valid.'); inputEl.value = ''; return; }
+                                                            setDocFile(file);
+                                                        }}
                                                         required
                                                     />
                                                 </div>

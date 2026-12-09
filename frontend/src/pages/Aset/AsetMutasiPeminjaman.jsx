@@ -27,6 +27,7 @@ import {
     isFinancialViewerUser,
     getAccessibleUnitIds,
 } from './asetPermissions';
+import { prepareAsetImageFile } from './asetFormat';
 import './Aset.css';
 
 const MUTASI_STATUS_OPTIONS = [
@@ -357,6 +358,23 @@ export default function AsetMutasiPeminjaman() {
     const filteredTargetRooms = useMemo(() => {
         return ruanganList.filter(r => r.is_active !== false);
     }, [ruanganList]);
+
+    const handleMutFileSelect = async (e, setter) => {
+        const inputEl = e.target;
+        const rawFile = inputEl.files?.[0];
+        if (!rawFile) {
+            setter(null);
+            return;
+        }
+        const { file, error } = await prepareAsetImageFile(rawFile);
+        if (error || !file) {
+            toast.error(error || 'Format foto tidak valid.');
+            inputEl.value = '';
+            setter(null);
+            return;
+        }
+        setter(file);
+    };
 
     const selectedMutAsset = useMemo(
         () => verifiedAssets.find(a => String(a.id) === String(mutForm.aset)) || null,
@@ -1327,7 +1345,7 @@ export default function AsetMutasiPeminjaman() {
                                 )}
                                 <div className="aset-form-group" style={{ marginBottom: 0 }}>
                                     <label className="aset-form-label">Foto Bukti Serah Terima (Opsional)</label>
-                                    <input type="file" className="aset-form-input" accept="image/*" onChange={e => setMutFotoFile(e.target.files?.[0] || null)} />
+                                    <input type="file" className="aset-form-input" accept="image/*" onChange={e => handleMutFileSelect(e, setMutFotoFile)} />
                                 </div>
                             </div>
                             <div className="aset-modal-footer">
@@ -1508,7 +1526,7 @@ export default function AsetMutasiPeminjaman() {
                                 </div>
                                 <div className="aset-form-group" style={{ marginBottom: 0 }}>
                                     <label className="aset-form-label">Foto Kondisi Saat Dipinjam (Opsional)</label>
-                                    <input type="file" className="aset-form-input" accept="image/*" onChange={e => setPjmPinjamFile(e.target.files?.[0] || null)} />
+                                    <input type="file" className="aset-form-input" accept="image/*" onChange={e => handleMutFileSelect(e, setPjmPinjamFile)} />
                                 </div>
                             </div>
                             <div className="aset-modal-footer">
@@ -1609,7 +1627,7 @@ export default function AsetMutasiPeminjaman() {
                                 </div>
                                 <div className="aset-form-group" style={{ marginBottom: 0 }}>
                                     <label className="aset-form-label">Foto Kondisi Saat Kembali (Opsional)</label>
-                                    <input type="file" className="aset-form-input" accept="image/*" onChange={e => setPjmReturnFile(e.target.files?.[0] || null)} />
+                                    <input type="file" className="aset-form-input" accept="image/*" onChange={e => handleMutFileSelect(e, setPjmReturnFile)} />
                                 </div>
                             </div>
                             <div className="aset-modal-footer">

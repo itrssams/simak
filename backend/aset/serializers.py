@@ -21,6 +21,8 @@ from .services import (
     catat_riwayat_kelayakan,
     catat_mutasi_ruangan,
     map_kelayakan_to_kondisi_pedoman,
+    compress_uploaded_aset_image,
+    compute_file_sha256,
 )
 
 
@@ -648,9 +650,30 @@ class AsetInputSerializer(serializers.ModelSerializer):
 
         return data
 
+    def validate_foto(self, value):
+        return compress_uploaded_aset_image(value)
+
+    def validate_foto_awal(self, value):
+        return compress_uploaded_aset_image(value)
+
+    def validate_foto_terkini(self, value):
+        return compress_uploaded_aset_image(value)
+
     def create(self, validated_data):
         request = self.context.get('request')
         user = request.user if request else None
+
+        # Hindari menulis salinan fisik ganda saat foto_awal, foto, atau foto_terkini berisi gambar identik
+        foto_awal_file = validated_data.get('foto_awal')
+        foto_file = validated_data.get('foto')
+        foto_terkini_file = validated_data.get('foto_terkini')
+        awal_hash = compute_file_sha256(foto_awal_file) if foto_awal_file else None
+        if awal_hash and foto_file and compute_file_sha256(foto_file) == awal_hash:
+            validated_data.pop('foto', None)
+        sync_terkini_to_awal = False
+        if awal_hash and foto_terkini_file and compute_file_sha256(foto_terkini_file) == awal_hash:
+            validated_data.pop('foto_terkini', None)
+            sync_terkini_to_awal = True
 
         # Auto kode aset jika kosong (menyertakan tahun dari tanggal perolehan)
         if not validated_data.get('kode_aset'):
@@ -663,6 +686,9 @@ class AsetInputSerializer(serializers.ModelSerializer):
             validated_data['updated_by'] = user
 
         aset = super().create(validated_data)
+        if sync_terkini_to_awal and aset.foto_awal and aset.foto_awal.name:
+            aset.foto_terkini = aset.foto_awal.name
+            Aset.objects.filter(pk=aset.pk).update(foto_terkini=aset.foto_awal.name)
 
         # Catat riwayat pendaftaran pertama kali
         catatan_riwayat = f'Aset terdaftar pertama kali dengan kode {aset.kode_aset}'
@@ -769,6 +795,9 @@ class AsetKelayakanUpdateSerializer(serializers.Serializer):
     catatan = serializers.CharField(required=False, allow_blank=True)
     foto = serializers.ImageField(required=False, allow_null=True)
 
+    def validate_foto(self, value):
+        return compress_uploaded_aset_image(value)
+
 
 class AsetVerifikasiFinanceSerializer(serializers.Serializer):
     """Validasi opsional tanggal & nominal perolehan saat Admin Aset memverifikasi aset."""
@@ -860,6 +889,12 @@ class AsetPerbaikanSerializer(serializers.ModelSerializer):
         ]
         read_only_fields = ['nomor_tiket', 'tanggal_laporan', 'created_at', 'updated_at']
 
+    def validate_foto_kerusakan(self, value):
+        return compress_uploaded_aset_image(value)
+
+    def validate_foto_setelah_perbaikan(self, value):
+        return compress_uploaded_aset_image(value)
+
     def get_pelapor_nama(self, obj):
         if obj.pelapor:
             return obj.pelapor.get_full_name() or obj.pelapor.username
@@ -932,6 +967,9 @@ class AsetPerbaikanFinishSerializer(serializers.Serializer):
     tanggal_selesai = serializers.DateField(required=False, allow_null=True)
     foto_setelah_perbaikan = serializers.ImageField(required=False, allow_null=True)
 
+    def validate_foto_setelah_perbaikan(self, value):
+        return compress_uploaded_aset_image(value)
+
     def validate(self, data):
         if not data.get('kondisi_setelah_perbaikan'):
             data['kondisi_setelah_perbaikan'] = 'berfungsi_normal'
@@ -972,6 +1010,8 @@ def _validate_aset_attachment(file_obj):
         raise serializers.ValidationError(
             f'Format file ".{ext or "?"}" tidak didukung. Gunakan PDF, gambar (JPG/PNG/WEBP), Word, atau Excel.'
         )
+    if ext in {'jpg', 'jpeg', 'png', 'webp'}:
+        file_obj = compress_uploaded_aset_image(file_obj)
     if getattr(file_obj, 'size', 0) > MAX_DOKUMEN_BYTES:
         raise serializers.ValidationError('Ukuran file maksimal 10 MB.')
     return file_obj
@@ -1189,6 +1229,9 @@ class AsetMutasiSerializer(serializers.ModelSerializer):
             _normalize_nullable_fields(data, ('ruangan_tujuan', 'tanggal_pengajuan'))
         )
 
+    def validate_foto_serah_terima(self, value):
+        return compress_uploaded_aset_image(value)
+
     def get_kondisi_saat_mutasi_pedoman(self, obj):
         return map_kelayakan_to_kondisi_pedoman(obj.kondisi_saat_mutasi)
 
@@ -1277,6 +1320,12 @@ class AsetPeminjamanSerializer(serializers.ModelSerializer):
             _normalize_nullable_fields(data, ('unit_peminjam', 'tanggal_pinjam'))
         )
 
+    def validate_foto_pinjam(self, value):
+        return compress_uploaded_aset_image(value)
+
+    def validate_foto_kembali(self, value):
+        return compress_uploaded_aset_image(value)
+
     def get_kondisi_pinjam_pedoman(self, obj):
         return map_kelayakan_to_kondisi_pedoman(obj.kondisi_pinjam)
 
@@ -1355,7 +1404,8 @@ class AsetPeminjamanKembaliSerializer(serializers.Serializer):
         )
 
     def validate_foto_kembali(self, value):
-        return _validate_aset_attachment(value)
+        file_obj = _validate_aset_attachment(value)
+        return compress_uploaded_aset_image(file_obj)
 
 
 class AsetPenghapusanSerializer(serializers.ModelSerializer):

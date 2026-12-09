@@ -22,6 +22,7 @@ import DateField from '../../components/DateField';
 import AsetMultiSelect from './AsetMultiSelect';
 import useBodyScrollLock from './useBodyScrollLock';
 import { isAsetManagerUser, canHandleAsetPerbaikanUser } from './asetPermissions';
+import { prepareAsetImageFile } from './asetFormat';
 import resolveMediaUrl from '../../utils/resolveMediaUrl';
 import './Aset.css';
 
@@ -360,13 +361,23 @@ export default function AsetPerbaikan() {
         </div>
     );
 
-    const handleFotoProgressChange = (e) => {
-        const file = e.target.files[0];
-        if (file) {
-            setFotoProgressFile(file);
-            setFotoProgressPreview(URL.createObjectURL(file));
+    const handleCompressedFotoSelect = async (e, setFile, setPreview, inputRef) => {
+        const rawFile = e.target.files?.[0];
+        if (!rawFile) return;
+        const { file, error } = await prepareAsetImageFile(rawFile);
+        if (error || !file) {
+            toast.error(error || 'Format foto tidak valid.');
+            if (inputRef.current) inputRef.current.value = '';
+            return;
         }
+        setFile(file);
+        setPreview(prev => {
+            if (prev && prev.startsWith('blob:')) URL.revokeObjectURL(prev);
+            return URL.createObjectURL(file);
+        });
     };
+
+    const handleFotoProgressChange = (e) => handleCompressedFotoSelect(e, setFotoProgressFile, setFotoProgressPreview, fotoProgressInputRef);
 
     const handleRemoveFotoProgress = (e) => {
         e.stopPropagation();
@@ -477,13 +488,7 @@ export default function AsetPerbaikan() {
         setFinishFotoPreview(ticket.foto_setelah_perbaikan || null);
     };
 
-    const handleFinishFotoChange = (e) => {
-        const file = e.target.files[0];
-        if (file) {
-            setFinishFotoFile(file);
-            setFinishFotoPreview(URL.createObjectURL(file));
-        }
-    };
+    const handleFinishFotoChange = (e) => handleCompressedFotoSelect(e, setFinishFotoFile, setFinishFotoPreview, finishFotoInputRef);
 
     const handleRemoveFinishFoto = (e) => {
         e.stopPropagation();

@@ -5,6 +5,7 @@ import api from '../../api/axiosConfig';
 import { useToast } from '../../context/ToastContext';
 import DateField from '../../components/DateField';
 import useBodyScrollLock from './useBodyScrollLock';
+import { prepareAsetImageFile } from './asetFormat';
 import './Aset.css';
 
 export default function LaporPerbaikanModal({ isOpen, onClose, onSuccess, aset }) {
@@ -24,12 +25,20 @@ export default function LaporPerbaikanModal({ isOpen, onClose, onSuccess, aset }
 
     if (!isOpen || !aset) return null;
 
-    const handleFileChange = (e) => {
-        const file = e.target.files[0];
-        if (file) {
-            setFotoKerusakan(file);
-            setFotoPreview(URL.createObjectURL(file));
+    const handleFileChange = async (e) => {
+        const rawFile = e.target.files?.[0];
+        if (!rawFile) return;
+        const { file, error } = await prepareAsetImageFile(rawFile);
+        if (error || !file) {
+            toast.error(error || 'Format foto tidak valid.');
+            if (fileInputRef.current) fileInputRef.current.value = '';
+            return;
         }
+        setFotoKerusakan(file);
+        setFotoPreview(prev => {
+            if (prev && prev.startsWith('blob:')) URL.revokeObjectURL(prev);
+            return URL.createObjectURL(file);
+        });
     };
 
     const handleRemoveFoto = (e) => {

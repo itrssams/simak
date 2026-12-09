@@ -1,3 +1,5 @@
+import { compressImage, formatFileSize } from '../../utils/imageCompression';
+
 /** Helper konversi angka ke format Rupiah Indonesia (Rp pemisah ribuan titik dan koma desimal). */
 export const formatRupiahDisplay = (val) => {
     if (val === null || val === undefined || val === '') return '';
@@ -62,4 +64,57 @@ export const handleRupiahInputChange = (inputVal) => {
         display: formatRupiahDisplay(inputVal),
         raw: parseRupiahRaw(inputVal),
     };
+};
+
+const ASET_IMAGE_EXT_RE = /\.(jpe?g|png|webp|jfif|bmp|gif)$/i;
+const MAX_PRE_COMPRESS_BYTES = 25 * 1024 * 1024;
+
+export const isAsetImageCandidate = (file) => {
+    if (!file) return false;
+    if (file.type && file.type.startsWith('image/')) return true;
+    return ASET_IMAGE_EXT_RE.test(file.name || '');
+};
+
+/**
+ * Kompres file foto upload di sisi klien memakai utilitas global imageCompression.
+ * Bila allowDocument=true, file non-gambar (PDF/Word/Excel) dibiarkan apa adanya.
+ */
+export const prepareAsetImageFile = async (file, options = {}) => {
+    if (!file) return { file: null, compressed: false, error: null };
+    const {
+        allowDocument = false,
+        maxSizeMB = 0.5,
+        maxWidthOrHeight = 1920,
+        quality = 0.78,
+    } = options;
+
+    if (!isAsetImageCandidate(file)) {
+        if (allowDocument) {
+            return { file, compressed: false, error: null };
+        }
+        return { file: null, compressed: false, error: 'File harus berupa foto (JPEG, PNG, atau WebP).' };
+    }
+
+    if (file.size > MAX_PRE_COMPRESS_BYTES) {
+        return {
+            file: null,
+            compressed: false,
+            error: `Ukuran foto terlalu besar (${formatFileSize(file.size)}, maksimal 25 MB).`,
+        };
+    }
+
+    try {
+        const compressedFile = await compressImage(file, {
+            maxSizeMB,
+            maxWidthOrHeight,
+            quality,
+            fileType: 'image/jpeg',
+        });
+        if (compressedFile && compressedFile.size > 0 && compressedFile.size < file.size) {
+            return { file: compressedFile, compressed: true, error: null };
+        }
+        return { file, compressed: false, error: null };
+    } catch {
+        return { file, compressed: false, error: null };
+    }
 };
