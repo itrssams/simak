@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { createPortal } from 'react-dom';
-import { X, Plus, Save, Package, Sparkles, Loader2, Camera, Trash2, Lock, Image as ImageIcon } from 'lucide-react';
+import { X, Plus, Save, Package, Sparkles, Loader2, Camera, Trash2, Lock, Image as ImageIcon, AlertCircle } from 'lucide-react';
 import api from '../../api/axiosConfig';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
@@ -104,6 +104,71 @@ function findBestJenisMatch(item, jenisList) {
     return best;
 }
 
+const FIELD_ERROR_LABELS = {
+    jenis: 'Jenis Barang',
+    deskripsi: 'Deskripsi / Nama Barang',
+    merk: 'Merek',
+    spesifikasi: 'Spesifikasi',
+    unit: 'Unit Penanggung Jawab',
+    ruangan: 'Ruangan Master',
+    lokasi_teks: 'Lokasi Akurat',
+    status_kelayakan: 'Tingkat Kelayakan',
+    status_aset: 'Status Operasional',
+    status_kepemilikan: 'Status Kepemilikan',
+    nomor_seri: 'Nomor Seri',
+    kode_aset: 'Kode Aset',
+    harga_perolehan: 'Harga Perolehan',
+    bulan_perolehan: 'Tanggal Perolehan',
+    foto_awal: 'Foto Kondisi Awal',
+};
+
+function extractFirstErrorText(val) {
+    if (typeof val === 'string') return val.trim();
+    if (Array.isArray(val)) {
+        for (const item of val) {
+            const found = extractFirstErrorText(item);
+            if (found) return found;
+        }
+    } else if (val && typeof val === 'object') {
+        for (const k of Object.keys(val)) {
+            const found = extractFirstErrorText(val[k]);
+            if (found) return found;
+        }
+    }
+    return '';
+}
+
+function formatAsetSubmitError(err) {
+    if (!err?.response) {
+        return `Gagal terhubung ke server (${err?.message || 'koneksi terputus'}). Periksa jaringan lalu coba lagi.`;
+    }
+    const { status, data } = err.response;
+    if (status === 413) {
+        return 'Ukuran foto terlalu besar untuk diunggah (HTTP 413). Silakan perkecil ukuran foto lalu coba lagi.';
+    }
+    if (data && typeof data === 'object') {
+        const directMsg = extractFirstErrorText(data.detail || data.non_field_errors);
+        if (directMsg) return directMsg;
+        for (const key of Object.keys(data)) {
+            const msg = extractFirstErrorText(data[key]);
+            if (msg) {
+                const label = FIELD_ERROR_LABELS[key];
+                return label && !msg.toLowerCase().includes(label.toLowerCase()) ? `${label}: ${msg}` : msg;
+            }
+        }
+    }
+    if (typeof data === 'string') {
+        const clean = data.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+        if (clean && !/^<!doctype/i.test(data) && clean.length <= 200) {
+            return clean;
+        }
+    }
+    if (status >= 500) {
+        return `Terjadi kesalahan pada server (HTTP ${status}) saat menyimpan data aset. Silakan coba lagi atau hubungi Admin IT.`;
+    }
+    return `Gagal menyimpan data aset (HTTP ${status}).`;
+}
+
 export default function AsetFormModal({ isOpen, onClose, onSuccess, initialData = null }) {
     const { user } = useAuth();
     const toast = useToast();
@@ -160,6 +225,7 @@ export default function AsetFormModal({ isOpen, onClose, onSuccess, initialData 
     const fotoTerkiniInputRef = useRef(null);
 
     const [loading, setLoading] = useState(false);
+    const [submitError, setSubmitError] = useState('');
     const [showNewRoomBox, setShowNewRoomBox] = useState(false);
     const [newRoomName, setNewRoomName] = useState('');
     const [newRoomFloor, setNewRoomFloor] = useState('');
@@ -262,6 +328,7 @@ export default function AsetFormModal({ isOpen, onClose, onSuccess, initialData 
             }
             setFotoAwalFile(null);
             setFotoTerkiniFile(null);
+            setSubmitError('');
             setShowNewRoomBox(false);
             setNewRoomName('');
             setNewRoomFloor('');
@@ -666,43 +733,49 @@ export default function AsetFormModal({ isOpen, onClose, onSuccess, initialData 
 
     const handleSubmit = async (e) => {
         e.preventDefault();
+        setSubmitError('');
+
+        const failValidation = (msg) => {
+            setSubmitError(msg);
+            toast.error(msg);
+        };
 
         // Validasi Mandatori Seluruh Kolom Pendaftaran Aset Baru / Edit
         if (!formData.jenis) {
-            toast.error('Jenis Barang / Klasifikasi wajib dipilih.');
+            failValidation('Jenis Barang / Klasifikasi wajib dipilih.');
             return;
         }
         if (!formData.deskripsi.trim()) {
-            toast.error('Deskripsi / Nama Barang wajib diisi.');
+            failValidation('Deskripsi / Nama Barang wajib diisi.');
             return;
         }
         if (!formData.merk.trim()) {
-            toast.error('Merek (Merk) wajib diisi.');
+            failValidation('Merek (Merk) wajib diisi.');
             return;
         }
         if (!formData.spesifikasi.trim()) {
-            toast.error('Spesifikasi / Kapasitas wajib diisi.');
+            failValidation('Spesifikasi / Kapasitas wajib diisi.');
             return;
         }
         if (!formData.unit) {
-            toast.error('Unit Penanggung Jawab wajib dipilih.');
+            failValidation('Unit Penanggung Jawab wajib dipilih.');
             return;
         }
         if (isAsetAdmin) {
             if (!formData.ruangan || formData.ruangan === UNLISTED_ROOM_VALUE) {
-                toast.error('Ruangan Master wajib dipilih (atau tambahkan ruangan baru untuk unit ini).');
+                failValidation('Ruangan Master wajib dipilih (atau tambahkan ruangan baru).');
                 return;
             }
         } else if (!formData.ruangan) {
-            toast.error('Pilih Ruangan Master atau opsi "+ Ruangan belum ada di daftar".');
+            failValidation('Pilih Ruangan Master atau opsi "+ Ruangan belum ada di daftar".');
             return;
         }
         if (!formData.lokasi_teks.trim()) {
-            toast.error('Lokasi Akurat / Keterangan Ruang wajib diisi.');
+            failValidation('Lokasi Akurat / Keterangan Ruang wajib diisi.');
             return;
         }
         if (!isEdit && !fotoAwalFile) {
-            toast.error('Foto Kondisi Awal (Saat Registrasi) wajib diunggah saat pendaftaran aset baru.');
+            failValidation('Foto Kondisi Awal (Saat Registrasi) wajib diunggah saat pendaftaran aset baru.');
             return;
         }
 
@@ -792,14 +865,9 @@ export default function AsetFormModal({ isOpen, onClose, onSuccess, initialData 
             if (onSuccess) onSuccess();
             onClose();
         } catch (err) {
-            const dataErr = err.response?.data;
-            if (dataErr && typeof dataErr === 'object') {
-                const firstKey = Object.keys(dataErr)[0];
-                const msg = Array.isArray(dataErr[firstKey]) ? dataErr[firstKey][0] : dataErr[firstKey];
-                toast.error(typeof msg === 'string' ? msg : 'Gagal menyimpan data aset.');
-            } else {
-                toast.error('Gagal menyimpan data aset.');
-            }
+            const msg = formatAsetSubmitError(err);
+            setSubmitError(msg);
+            toast.error(msg);
         } finally {
             setLoading(false);
         }
@@ -1679,6 +1747,24 @@ export default function AsetFormModal({ isOpen, onClose, onSuccess, initialData 
                             </div>
                         </div>
                     </div>
+
+                    {submitError && (
+                        <div style={{
+                            margin: '0 20px 12px',
+                            padding: '10px 12px',
+                            borderRadius: '8px',
+                            border: '1px solid rgba(239, 68, 68, 0.45)',
+                            background: 'rgba(239, 68, 68, 0.12)',
+                            color: '#fca5a5',
+                            fontSize: '12.5px',
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: '8px',
+                        }} role="alert">
+                            <AlertCircle size={15} style={{ flexShrink: 0, color: '#ef4444' }} />
+                            <span>{submitError}</span>
+                        </div>
+                    )}
 
                     <div className="aset-modal-footer">
                         <button type="button" className="btn-aset btn-aset-secondary" onClick={onClose} disabled={loading}>

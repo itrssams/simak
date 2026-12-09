@@ -2400,6 +2400,58 @@ class AsetAndPerbaikanTests(APITestCase):
         self.assertEqual(res_api.data['source'], 'gemini_ai')
         self.assertTrue(res_api.data['web_grounded'])
 
+    @override_settings(FILE_UPLOAD_MAX_MEMORY_SIZE=1024, ALLOWED_HOSTS=['*'], MEDIA_ROOT=TEMP_MEDIA_DIR)
+    def test_large_temporary_uploaded_file_create_and_update(self):
+        from django.test import Client
+        from rest_framework_simplejwt.tokens import RefreshToken
+
+        AsetPengaturan.objects.update_or_create(pk=1, defaults={'izinkan_pendaftaran_unit': True})
+
+        big_buf = BytesIO()
+        Image.new('RGB', (400, 400), color='green').save(big_buf, format='BMP')
+        raw_bytes = big_buf.getvalue()
+        self.assertGreater(len(raw_bytes), 2048)
+
+        client = Client()
+        for actor, expected_verif in ((self.staff, 'menunggu_verifikasi'), (self.admin, 'terverifikasi')):
+            token = str(RefreshToken.for_user(actor).access_token)
+            res_create = client.post(
+                '/api/aset/aset/',
+                {
+                    'jenis': self.jenis.id,
+                    'deskripsi': f'Foto Besar {actor.username}',
+                    'merk': 'Mindray',
+                    'spesifikasi': 'High-res',
+                    'unit': self.unit.id,
+                    'ruangan': self.ruangan.id if actor == self.admin else '',
+                    'lokasi_teks': 'Ruang Humas',
+                    'status_kelayakan': 'A',
+                    'status_aset': 'aktif',
+                    'status_kepemilikan': 'milik_rs',
+                    'foto_awal': SimpleUploadedFile(f'{actor.username}.bmp', raw_bytes, content_type='image/bmp'),
+                },
+                HTTP_AUTHORIZATION=f'Bearer {token}',
+            )
+            self.assertEqual(res_create.status_code, status.HTTP_201_CREATED, res_create.content)
+            aset_id = res_create.json()['id']
+            self.assertEqual(res_create.json()['status_verifikasi'], expected_verif)
+
+            from django.test.client import encode_multipart, BOUNDARY
+            multipart_body = encode_multipart(
+                BOUNDARY,
+                {
+                    'deskripsi': f'Foto Besar Updated {actor.username}',
+                    'foto_awal': SimpleUploadedFile(f'upd_{actor.username}.bmp', raw_bytes, content_type='image/bmp'),
+                },
+            )
+            res_patch = client.patch(
+                f'/api/aset/aset/{aset_id}/',
+                data=multipart_body,
+                content_type=f'multipart/form-data; boundary={BOUNDARY}',
+                HTTP_AUTHORIZATION=f'Bearer {token}',
+            )
+            self.assertEqual(res_patch.status_code, status.HTTP_200_OK, res_patch.content)
+
 
 
 

@@ -1,8 +1,10 @@
 import os
 import re
+from collections.abc import Mapping
 from datetime import timedelta
 from decimal import Decimal
 from django.db import transaction
+from django.http import QueryDict
 from django.utils import timezone
 from rest_framework import serializers
 from .models import (
@@ -427,9 +429,21 @@ def compute_aset_status_data(harga_perolehan, bulan_perolehan):
     return 'lengkap'
 
 
+def clone_mutable_request_data(data):
+    """Salin shallow request data agar mutable tanpa deepcopy TemporaryUploadedFile."""
+    if isinstance(data, QueryDict):
+        cloned = QueryDict('', mutable=True, encoding=data.encoding)
+        for key, values in data.lists():
+            cloned.setlist(key, list(values))
+        return cloned
+    if isinstance(data, Mapping):
+        return dict(data)
+    return data.copy() if hasattr(data, 'copy') else dict(data)
+
+
 def _normalize_nullable_fields(data, fields):
     """Konversi string kosong pada field nullable menjadi None sebelum validasi DRF."""
-    mutable = data.copy() if hasattr(data, 'copy') else dict(data)
+    mutable = clone_mutable_request_data(data)
     for field in fields:
         if field in mutable:
             val = mutable.get(field)

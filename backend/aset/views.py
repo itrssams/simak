@@ -30,6 +30,7 @@ from .serializers import (
     AsetPenghapusanSerializer, AsetPenghapusanNilaiSerializer,
     AsetPenghapusanSetujuiSerializer, AsetPenghapusanEksekusiSerializer,
     compute_aset_status_data,
+    clone_mutable_request_data,
     is_financial_viewer, is_aset_manager, can_verify_aset, can_handle_aset_perbaikan, get_aset_accessible_unit_ids,
 )
 from .services import (
@@ -370,10 +371,7 @@ class AsetViewSet(viewsets.ModelViewSet):
         return Response(AsetPengaturanSerializer(pengaturan).data)
 
     def _mutable_unit_payload(self, data, unit_id):
-        if hasattr(data, 'copy'):
-            payload = data.copy()
-        else:
-            payload = dict(data)
+        payload = clone_mutable_request_data(data)
         payload['unit'] = unit_id
         return payload
 
