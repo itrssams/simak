@@ -1,7 +1,10 @@
 from decimal import Decimal
 from django.test import TestCase
 from django.core.exceptions import ValidationError
+from rest_framework import status
+from rest_framework.test import APIClient
 
+from users.models import User
 from gudang.models import (
     Gudang, GolonganBarang, Satuan, Barang, StokLedger, StokSaldo, NumberingSequence
 )
@@ -159,4 +162,84 @@ class StockFoundationTestCase(TestCase):
         self.assertEqual(rev.jenis, 'REV_IN')
         self.assertEqual(rev.qty_dasar, Decimal('-50'))
         self.assertEqual(rev.reversal_of, l_in)
+
+
+class BarangStockFilterTestCase(TestCase):
+    def setUp(self):
+        self.client = APIClient()
+        self.user = User.objects.create_user(
+            username='gudang_filter_tester',
+            password='password123',
+            is_logistik=True,
+        )
+        self.client.force_authenticate(user=self.user)
+
+        self.gudang, _ = Gudang.objects.get_or_create(
+            kode='GUDANG-FILT',
+            defaults={'nama': 'Gudang Filter Test', 'is_default': True},
+        )
+        self.gol, _ = GolonganBarang.objects.get_or_create(
+            kode='BF',
+            defaults={'nama': 'Barang Filter', 'prefix_kode': 'BF'},
+        )
+        self.sat_pcs, _ = Satuan.objects.get_or_create(kode='PCS-F', defaults={'nama': 'Pieces'})
+
+        def make_barang(kode, nama, stok_minimum, saldo_qty=None):
+            item = Barang.objects.create(
+                kode=kode,
+                nama=nama,
+                golongan=self.gol,
+                satuan_dasar=self.sat_pcs,
+                stok_minimum=Decimal(str(stok_minimum)),
+                is_active=True,
+            )
+            if saldo_qty is not None:
+                StokSaldo.objects.create(
+                    barang=item,
+                    gudang=self.gudang,
+                    qty=Decimal(str(saldo_qty)),
+                    nilai=Decimal('0'),
+                    avg_cost=Decimal('0'),
+                )
+            return item
+
+        self.b_no_saldo = make_barang('BF-0001', 'NO SALDO ZERO', 0, saldo_qty=None)
+        self.b_habis_min = make_barang('BF-0002', 'HABIS WITH MIN', 10, saldo_qty=0)
+        self.b_menipis = make_barang('BF-0003', 'MENIPIS BELOW MIN', 10, saldo_qty=4)
+        self.b_tepat_min = make_barang('BF-0004', 'AT MIN EXACT', 10, saldo_qty=10)
+        self.b_aman_min = make_barang('BF-0005', 'AMAN ABOVE MIN', 10, saldo_qty=15)
+        self.b_aman_zero = make_barang('BF-0006', 'AMAN ZERO MIN', 0, saldo_qty=5)
+
+    def _fetch_kodes(self, **params):
+        res = self.client.get('/api/gudang/barang/', {'golongan': self.gol.id, **params})
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        rows = res.data.get('results', res.data)
+        return {row['kode'] for row in rows}, [row['kode'] for row in rows]
+
+    def test_status_stok_filters_and_ordering(self):
+        kodes_all, _ = self._fetch_kodes()
+        self.assertEqual(
+            kodes_all,
+            {'BF-0001', 'BF-0002', 'BF-0003', 'BF-0004', 'BF-0005', 'BF-0006'},
+        )
+
+        kodes_habis, _ = self._fetch_kodes(status_stok='habis')
+        self.assertEqual(kodes_habis, {'BF-0001', 'BF-0002'})
+
+        kodes_min, _ = self._fetch_kodes(status_stok='dibawah_minimum')
+        self.assertEqual(kodes_min, {'BF-0002', 'BF-0003', 'BF-0004'})
+
+        kodes_menipis, _ = self._fetch_kodes(status_stok='menipis')
+        self.assertEqual(kodes_menipis, {'BF-0003', 'BF-0004'})
+
+        kodes_combined, ordered_combined = self._fetch_kodes(
+            status_stok='habis_atau_minimum',
+            ordering='-stok_qty',
+        )
+        self.assertEqual(kodes_combined, {'BF-0001', 'BF-0002', 'BF-0003', 'BF-0004'})
+        self.assertEqual(ordered_combined[:2], ['BF-0004', 'BF-0003'])
+
+        kodes_aman, _ = self._fetch_kodes(status_stok='aman')
+        self.assertEqual(kodes_aman, {'BF-0005', 'BF-0006'})
+
 

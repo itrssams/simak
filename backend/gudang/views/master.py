@@ -2,7 +2,8 @@ from rest_framework import viewsets, permissions, filters, status
 from rest_framework.response import Response
 from rest_framework.decorators import action
 from rest_framework.pagination import PageNumberPagination
-from django.db.models import Count, Exists, OuterRef, Q, Sum
+from django.db.models import Count, DecimalField, Exists, F, OuterRef, Q, Subquery, Sum, Value
+from django.db.models.functions import Coalesce
 from django.db import transaction
 from decimal import Decimal
 
@@ -69,11 +70,42 @@ class BarangViewSet(viewsets.ModelViewSet):
     pagination_class = StandardResultsSetPagination
     filter_backends = [filters.SearchFilter, filters.OrderingFilter]
     search_fields = ['kode', 'nama', 'merk']
-    ordering_fields = ['nama', 'kode', 'stok_minimum', 'created_at']
+    ordering_fields = ['nama', 'kode', 'stok_minimum', 'stok_qty', 'created_at']
     ordering = ['nama']
+    STATUS_STOK_FILTERS = {
+        'habis': lambda: Q(stok_qty__lte=Decimal('0.000')),
+        'dibawah_minimum': lambda: Q(stok_minimum__gt=Decimal('0.000')) & Q(stok_qty__lte=F('stok_minimum')),
+        'menipis': lambda: (
+            Q(stok_qty__gt=Decimal('0.000'))
+            & Q(stok_minimum__gt=Decimal('0.000'))
+            & Q(stok_qty__lte=F('stok_minimum'))
+        ),
+        'habis_atau_minimum': lambda: (
+            Q(stok_qty__lte=Decimal('0.000'))
+            | (Q(stok_minimum__gt=Decimal('0.000')) & Q(stok_qty__lte=F('stok_minimum')))
+        ),
+        'aman': lambda: Q(stok_qty__gt=Decimal('0.000')) & Q(stok_qty__gt=F('stok_minimum')),
+    }
 
     def get_queryset(self):
-        qs = Barang.objects.select_related('golongan', 'satuan_dasar').prefetch_related('kemasan_list').all()
+        stok_subquery = (
+            StokSaldo.objects.filter(barang_id=OuterRef('pk'))
+            .values('barang_id')
+            .annotate(total=Sum('qty'))
+            .values('total')[:1]
+        )
+        qs = (
+            Barang.objects.select_related('golongan', 'satuan_dasar')
+            .prefetch_related('kemasan_list')
+            .annotate(
+                stok_qty=Coalesce(
+                    Subquery(stok_subquery, output_field=DecimalField(max_digits=14, decimal_places=3)),
+                    Value(Decimal('0.000')),
+                    output_field=DecimalField(max_digits=14, decimal_places=3),
+                )
+            )
+            .all()
+        )
 
         gol_id = self.request.query_params.get('golongan')
         if gol_id:
@@ -82,6 +114,11 @@ class BarangViewSet(viewsets.ModelViewSet):
         is_active = self.request.query_params.get('is_active')
         if is_active is not None:
             qs = qs.filter(is_active=is_active.lower() in ['1', 'true'])
+
+        status_stok = (self.request.query_params.get('status_stok') or '').strip().lower()
+        filter_builder = self.STATUS_STOK_FILTERS.get(status_stok)
+        if filter_builder:
+            qs = qs.filter(filter_builder())
 
         return qs
 

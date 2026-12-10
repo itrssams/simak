@@ -48,6 +48,7 @@ export default function GudangBarang({ heroActionsTarget = null }) {
     const [satuanList, setSatuanList] = useState([]);
 
     const [selectedGolongan, setSelectedGolongan] = useState('');
+    const [selectedStatusStok, setSelectedStatusStok] = useState('');
     const [searchQuery, setSearchQuery] = useState('');
 
     const totalSemuaBarang = useMemo(() => {
@@ -115,6 +116,9 @@ export default function GudangBarang({ heroActionsTarget = null }) {
             if (selectedGolongan) {
                 params.golongan = selectedGolongan;
             }
+            if (selectedStatusStok) {
+                params.status_stok = selectedStatusStok;
+            }
             const res = await api.get('/gudang/barang/', { params });
             const data = res.data;
             if (Array.isArray(data)) {
@@ -139,7 +143,7 @@ export default function GudangBarang({ heroActionsTarget = null }) {
 
     useEffect(() => {
         fetchBarang();
-    }, [page, pageSize, selectedGolongan, searchQuery]);
+    }, [page, pageSize, selectedGolongan, selectedStatusStok, searchQuery]);
 
     const handleOpenCreate = () => {
         setIsEditMode(false);
@@ -463,13 +467,30 @@ export default function GudangBarang({ heroActionsTarget = null }) {
                             <ChevronDown size={14} strokeWidth={1.75} className="gdg-ks-select-chevron" />
                         </div>
 
-                        {(searchQuery || selectedGolongan) && (
+                        <div className="gdg-ks-select-wrap">
+                            <select
+                                value={selectedStatusStok}
+                                onChange={(e) => { setSelectedStatusStok(e.target.value); setPage(1); }}
+                                className="gdg-ks-select gdg-brg-select"
+                                aria-label="Filter status stok"
+                            >
+                                <option value="">Semua Status Stok</option>
+                                <option value="habis_atau_minimum">Stok Habis / Di Bawah Minimum</option>
+                                <option value="habis">Stok Habis (0)</option>
+                                <option value="dibawah_minimum">Di Bawah / Batas Minimum</option>
+                                <option value="aman">Stok Aman (Di Atas Buffer)</option>
+                            </select>
+                            <ChevronDown size={14} strokeWidth={1.75} className="gdg-ks-select-chevron" />
+                        </div>
+
+                        {(searchQuery || selectedGolongan || selectedStatusStok) && (
                             <button
                                 type="button"
                                 className="gdg-btn-stripe secondary"
                                 onClick={() => {
                                     setSearchQuery('');
                                     setSelectedGolongan('');
+                                    setSelectedStatusStok('');
                                     setPage(1);
                                 }}
                                 title="Reset pencarian dan filter"
@@ -510,7 +531,7 @@ export default function GudangBarang({ heroActionsTarget = null }) {
                             ) : barangList.length === 0 ? (
                                 <tr>
                                     <td colSpan="9" className="gdg-table-empty">
-                                        Tidak ada barang yang cocok dengan pencarian.
+                                        Tidak ada barang yang cocok dengan pencarian atau filter.
                                     </td>
                                 </tr>
                             ) : (
