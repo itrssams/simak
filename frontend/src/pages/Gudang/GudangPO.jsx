@@ -369,6 +369,25 @@ export default function GudangPO({ heroActionsTarget = null }) {
         return `Rp ${Number(val || 0).toLocaleString('id-ID', { minimumFractionDigits: 0, maximumFractionDigits: 0 })}`;
     };
 
+    const getPoItemSummary = (items, query) => {
+        if (!items || items.length === 0) return '';
+        const terms = (query || '').trim().toLowerCase().split(/\s+/).filter(Boolean);
+        const getText = (it) => `${it.barang_nama || ''} ${it.barang_kode || ''} ${it.barang_merk || ''}`.toLowerCase();
+        const matchedAll = terms.length > 0
+            ? items.filter((it) => terms.every((t) => getText(it).includes(t)))
+            : [];
+        const matchedAny = terms.length > 0 && matchedAll.length === 0
+            ? items.filter((it) => terms.some((t) => getText(it).includes(t)))
+            : [];
+        const prioritized = matchedAll.length > 0 ? matchedAll : (matchedAny.length > 0 ? matchedAny : items);
+        const shown = prioritized.slice(0, 2);
+        const preview = shown
+            .map((it) => `${it.barang_nama} (${Number(it.qty_kemasan || 0)} ${it.kemasan || ''})`.trim())
+            .join(', ');
+        const extra = items.length - shown.length;
+        return extra > 0 ? `${preview} (+${extra} lainnya)` : preview;
+    };
+
     const printPO = (po) => {
         const printWindow = window.open('', '_blank');
         if (!printWindow) return;
@@ -486,7 +505,7 @@ export default function GudangPO({ heroActionsTarget = null }) {
                             <Search size={14} className="gdg-dash-search-icon" />
                             <input
                                 type="text"
-                                placeholder="Cari nomor PO, rekanan/vendor..."
+                                placeholder="Cari nomor PO, vendor, nama barang..."
                                 value={searchQuery}
                                 onChange={(e) => { setSearchQuery(e.target.value); setPage(1); }}
                             />
@@ -597,6 +616,11 @@ export default function GudangPO({ heroActionsTarget = null }) {
                                             <td>
                                                 <div className="gdg-po-vendor-name">{po.vendor_nama}</div>
                                                 {po.catatan && <div className="gdg-po-vendor-note">{po.catatan}</div>}
+                                                {(po.items || []).length > 0 && (
+                                                    <div className="gdg-po-vendor-note">
+                                                        Barang: {getPoItemSummary(po.items, searchQuery)}
+                                                    </div>
+                                                )}
                                             </td>
                                             <td className="gdg-num-cell" style={{ textAlign: 'right', fontWeight: 600 }}>
                                                 {formatMoney(po.total_nilai)}

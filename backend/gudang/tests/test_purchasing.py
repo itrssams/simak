@@ -2,6 +2,8 @@ from decimal import Decimal
 from django.test import TestCase
 from django.core.exceptions import ValidationError
 from django.utils import timezone
+from rest_framework import status
+from rest_framework.test import APIClient
 
 from users.models import User
 from gudang.models import (
@@ -230,3 +232,56 @@ class PurchasingTestCase(TestCase):
 
         StokSaldo.objects.filter(barang=barang_b).delete()
         StokLedger.objects.filter(barang=barang_b).delete()
+
+    def test_search_po_by_barang_name_and_deduplication(self):
+        barang_kertas_2, _ = Barang.objects.get_or_create(
+            kode='B1-9997',
+            defaults={
+                'nama': 'KERTAS THERMAL ROLL',
+                'golongan': self.gol,
+                'satuan_dasar': self.sat_pcs,
+                'merk': 'OTANI',
+            }
+        )
+        barang_lain, _ = Barang.objects.get_or_create(
+            kode='B1-9996',
+            defaults={
+                'nama': 'PULPEN HITAM TEST',
+                'golongan': self.gol,
+                'satuan_dasar': self.sat_pcs,
+                'merk': 'PILOT',
+            }
+        )
+
+        # PO 1 memiliki 2 item Kertas sekaligus (harus muncul tepat 1x saat dicari)
+        po_kertas = PurchasingService.create_po(
+            tanggal=timezone.now().date(),
+            vendor_nama='PT TOKO ATK MAJU ALPHA',
+            items_data=[
+                {'barang': self.barang, 'kemasan': 'BOX', 'isi': Decimal('5'), 'qty_kemasan': Decimal('1'), 'harga_kemasan': Decimal('50000')},
+                {'barang': barang_kertas_2, 'kemasan': 'ROLL', 'isi': Decimal('1'), 'qty_kemasan': Decimal('2'), 'harga_kemasan': Decimal('15000')},
+            ],
+            user=self.user_maker,
+        )
+        PurchasingService.create_po(
+            tanggal=timezone.now().date(),
+            vendor_nama='PT TOKO ATK MAJU BETA',
+            items_data=[
+                {'barang': barang_lain, 'kemasan': 'PCS', 'isi': Decimal('1'), 'qty_kemasan': Decimal('5'), 'harga_kemasan': Decimal('3000')},
+            ],
+            user=self.user_maker,
+        )
+
+        client = APIClient()
+        client.force_authenticate(user=self.user_maker)
+
+        res = client.get('/api/gudang/po/', {'search': 'Kertas'})
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        rows = res.data.get('results', res.data)
+        self.assertEqual(res.data.get('count', len(rows)), 1)
+        self.assertEqual([r['nomor'] for r in rows], [po_kertas.nomor])
+
+        res_multi = client.get('/api/gudang/po/', {'search': 'Kertas Thermal'})
+        self.assertEqual(res_multi.status_code, status.HTTP_200_OK)
+        rows_multi = res_multi.data.get('results', res_multi.data)
+        self.assertEqual([r['nomor'] for r in rows_multi], [po_kertas.nomor])

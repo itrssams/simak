@@ -19,7 +19,14 @@ class SuratPesananViewSet(viewsets.ModelViewSet):
     permission_classes = [permissions.IsAuthenticated]
     pagination_class = StandardResultsSetPagination
     filter_backends = [filters.SearchFilter, filters.OrderingFilter]
-    search_fields = ['nomor', 'vendor_nama', 'catatan']
+    search_fields = [
+        'nomor',
+        'vendor_nama',
+        'catatan',
+        'items__barang__nama',
+        'items__barang__kode',
+        'items__barang__merk',
+    ]
     ordering_fields = ['tanggal', 'nomor', 'total_nilai', 'created_at']
     ordering = ['-tanggal', '-id']
 
