@@ -218,6 +218,8 @@ class PenerimaanViewSet(viewsets.ModelViewSet):
         catatan = data.get('catatan', '')
         items = data.get('items', [])
         diskon_items = data.get('diskon_items', [])
+        ppn_persen = data.get('ppn_persen', 0)
+        ppn_nominal = data.get('ppn_nominal', None)
 
         if not po_id:
             return Response({'error': 'Penerimaan barang (GRN) wajib memilih Surat Pesanan (SPB / PO) yang telah disetujui.'}, status=status.HTTP_400_BAD_REQUEST)
@@ -252,7 +254,9 @@ class PenerimaanViewSet(viewsets.ModelViewSet):
                 tutup_po=tutup_po,
                 kirim_keuangan=kirim_keuangan,
                 catatan=catatan,
-                diskon_items=diskon_items
+                diskon_items=diskon_items,
+                ppn_persen=ppn_persen,
+                ppn_nominal=ppn_nominal,
             )
             serializer = self.get_serializer(grn)
             return Response(serializer.data, status=status.HTTP_201_CREATED)

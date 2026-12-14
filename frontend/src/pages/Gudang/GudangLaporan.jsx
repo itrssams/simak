@@ -1330,7 +1330,11 @@ export default function GudangLaporan({ heroActionsTarget = null }) {
                         <div className="gdg-stat-cell">
                             <span className="gdg-stat-label">Total Nilai Belanja Logistik</span>
                             <strong className="gdg-stat-val">{formatRp(pembelianData.summary?.total_belanja)}</strong>
-                            <span className="gdg-stat-sub">Total penerimaan rekanan</span>
+                            <span className="gdg-stat-sub">
+                                {(Number(pembelianData.summary?.total_ppn || 0) > 0 || Number(pembelianData.summary?.total_diskon || 0) > 0)
+                                    ? `Termasuk PPN ${formatRp(pembelianData.summary?.total_ppn || 0)} · Diskon ${formatRp(pembelianData.summary?.total_diskon || 0)}`
+                                    : 'Total penerimaan rekanan'}
+                            </span>
                         </div>
                     </div>
 

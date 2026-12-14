@@ -60,6 +60,9 @@ export default function GudangPenerimaan({ heroActionsTarget = null }) {
     const [formTutupPO, setFormTutupPO] = useState(true);
     const [formItems, setFormItems] = useState([]);
     const [formDiskonItems, setFormDiskonItems] = useState([]);
+    const [formPpnPersen, setFormPpnPersen] = useState(0);
+    const [formPpnNominalManual, setFormPpnNominalManual] = useState('');
+    const [isPpnNominalEdited, setIsPpnNominalEdited] = useState(false);
 
     const fetchVendors = async () => {
         try {
@@ -137,6 +140,9 @@ export default function GudangPenerimaan({ heroActionsTarget = null }) {
         setFormTutupPO(true);
         setFormItems([]);
         setFormDiskonItems([]);
+        setFormPpnPersen(0);
+        setFormPpnNominalManual('');
+        setIsPpnNominalEdited(false);
         setShowCreateModal(true);
     };
 
@@ -146,6 +152,9 @@ export default function GudangPenerimaan({ heroActionsTarget = null }) {
             setFormVendor({ id: null, nama: '' });
             setFormItems([]);
             setFormDiskonItems([]);
+            setFormPpnPersen(0);
+            setFormPpnNominalManual('');
+            setIsPpnNominalEdited(false);
             return;
         }
 
@@ -219,6 +228,23 @@ export default function GudangPenerimaan({ heroActionsTarget = null }) {
         });
     };
 
+    const handleSelectPpnPreset = (pct) => {
+        setFormPpnPersen(pct);
+        setIsPpnNominalEdited(false);
+        setFormPpnNominalManual('');
+    };
+
+    const handlePpnPersenChange = (val) => {
+        setFormPpnPersen(val);
+        setIsPpnNominalEdited(false);
+        setFormPpnNominalManual('');
+    };
+
+    const handlePpnNominalChange = (val) => {
+        setIsPpnNominalEdited(true);
+        setFormPpnNominalManual(val);
+    };
+
     const subtotalBruto = useMemo(() => {
         return formItems.reduce((acc, it) => acc + (Number(it.subtotal) || 0), 0);
     }, [formItems]);
@@ -230,9 +256,23 @@ export default function GudangPenerimaan({ heroActionsTarget = null }) {
         }, 0);
     }, [formDiskonItems]);
 
-    const grandTotal = useMemo(() => {
+    const dppNilai = useMemo(() => {
         return Math.max(0, subtotalBruto - totalDiskon);
     }, [subtotalBruto, totalDiskon]);
+
+    const ppnNominal = useMemo(() => {
+        if (isPpnNominalEdited) {
+            const val = Number(formPpnNominalManual) || 0;
+            return val > 0 ? Math.round(val * 100) / 100 : 0;
+        }
+        const pct = Number(formPpnPersen) || 0;
+        if (pct <= 0 || dppNilai <= 0) return 0;
+        return Math.round((dppNilai * pct / 100) * 100) / 100;
+    }, [isPpnNominalEdited, formPpnNominalManual, formPpnPersen, dppNilai]);
+
+    const grandTotal = useMemo(() => {
+        return dppNilai + ppnNominal;
+    }, [dppNilai, ppnNominal]);
 
     const handleSubmitGRN = async (e) => {
         e.preventDefault();
@@ -274,6 +314,12 @@ export default function GudangPenerimaan({ heroActionsTarget = null }) {
             return;
         }
 
+        const parsedPpnPersen = Number(formPpnPersen) || 0;
+        if (parsedPpnPersen < 0 || parsedPpnPersen > 100) {
+            toast.error('Persentase PPN harus antara 0% sampai 100%.');
+            return;
+        }
+
         const validDiskonItems = formDiskonItems.filter(
             d => d.deskripsi && d.deskripsi.trim() && Number(d.nilai) > 0
         );
@@ -303,7 +349,9 @@ export default function GudangPenerimaan({ heroActionsTarget = null }) {
                 diskon_items: validDiskonItems.map(d => ({
                     deskripsi: d.deskripsi.trim(),
                     nilai: Number(d.nilai)
-                }))
+                })),
+                ppn_persen: parsedPpnPersen,
+                ppn_nominal: ppnNominal,
             });
             toast.success('Penerimaan Barang (GRN) berhasil disimpan sebagai Draft.');
             setShowCreateModal(false);
@@ -494,6 +542,11 @@ export default function GudangPenerimaan({ heroActionsTarget = null }) {
                                                 {Number(grn.diskon_total) > 0 && (
                                                     <small style={{ display: 'block', fontSize: '11px', fontWeight: 500, color: '#10b981' }}>
                                                         Diskon -{formatMoney(grn.diskon_total)}
+                                                    </small>
+                                                )}
+                                                {Number(grn.ppn_nominal) > 0 && (
+                                                    <small style={{ display: 'block', fontSize: '11px', fontWeight: 500, color: '#f59e0b' }}>
+                                                        PPN {Number(grn.ppn_persen) > 0 ? `${Number(grn.ppn_persen)}% ` : ''}+{formatMoney(grn.ppn_nominal)}
                                                     </small>
                                                 )}
                                             </td>
@@ -901,18 +954,104 @@ export default function GudangPenerimaan({ heroActionsTarget = null }) {
                                         </div>
                                     )}
 
+                                    {/* PPN PEMBELIAN / PAJAK FAKTUR (OPSIONAL) */}
+                                    {formPOId && formItems.length > 0 && (
+                                        <div className="gdg-grn-diskon-section">
+                                            <div className="gdg-po-items-head" style={{ marginBottom: '10px' }}>
+                                                <div>
+                                                    <span className="gdg-detail-section-title">PPN Pembelian / Pajak Faktur (Opsional)</span>
+                                                    <small style={{ display: 'block', color: 'var(--gdg-muted)', fontSize: '11.5px', marginTop: '2px' }}>
+                                                        PPN akan ditambahkan ke total faktur dan diprorata ke harga modal (HPP) stok masuk saat GRN disetujui.
+                                                    </small>
+                                                </div>
+                                                <div className="gdg-grn-ppn-presets">
+                                                    {[0, 11, 12].map((pct) => {
+                                                        const isActive = !isPpnNominalEdited && Number(formPpnPersen || 0) === pct;
+                                                        return (
+                                                            <button
+                                                                key={pct}
+                                                                type="button"
+                                                                className={`gdg-btn-stripe ${isActive ? 'primary' : 'secondary'} gdg-grn-ppn-preset-btn`}
+                                                                onClick={() => handleSelectPpnPreset(pct)}
+                                                            >
+                                                                {pct === 0 ? 'Tanpa PPN (0%)' : `PPN ${pct}%`}
+                                                            </button>
+                                                        );
+                                                    })}
+                                                </div>
+                                            </div>
+
+                                            <div className="gdg-grn-ppn-inputs">
+                                                <div className="gdg-form-group" style={{ marginBottom: 0 }}>
+                                                    <label>Tarif PPN (%)</label>
+                                                    <input
+                                                        type="number"
+                                                        min="0"
+                                                        max="100"
+                                                        step="0.01"
+                                                        className="gdg-inline-input gdg-num-cell"
+                                                        value={formPpnPersen}
+                                                        onChange={(e) => handlePpnPersenChange(e.target.value)}
+                                                        onWheel={(e) => e.target.blur()}
+                                                        placeholder="0"
+                                                    />
+                                                </div>
+                                                <div className="gdg-form-group" style={{ marginBottom: 0 }}>
+                                                    <label>Dasar Pengenaan Pajak (DPP)</label>
+                                                    <input
+                                                        type="text"
+                                                        readOnly
+                                                        tabIndex={-1}
+                                                        value={formatMoney(dppNilai)}
+                                                        className="gdg-inline-input gdg-po-readonly-input gdg-num-cell"
+                                                    />
+                                                </div>
+                                                <div className="gdg-form-group" style={{ marginBottom: 0 }}>
+                                                    <label>
+                                                        Nominal PPN (Rp){isPpnNominalEdited ? ' · Disesuaikan manual' : ''}
+                                                    </label>
+                                                    <input
+                                                        type="number"
+                                                        min="0"
+                                                        step="any"
+                                                        className="gdg-inline-input gdg-num-cell"
+                                                        style={{ textAlign: 'right', fontWeight: 600 }}
+                                                        value={isPpnNominalEdited ? formPpnNominalManual : (ppnNominal > 0 ? String(ppnNominal) : '')}
+                                                        onChange={(e) => handlePpnNominalChange(e.target.value)}
+                                                        onWheel={(e) => e.target.blur()}
+                                                        placeholder="0"
+                                                    />
+                                                </div>
+                                            </div>
+                                        </div>
+                                    )}
+
                                     {/* GRAND TOTAL */}
                                     <div className="gdg-grn-summary-box">
-                                        {totalDiskon > 0 && (
+                                        {(totalDiskon > 0 || ppnNominal > 0) && (
                                             <>
                                                 <div className="gdg-grn-summary-row">
                                                     <span>Subtotal Nilai Barang</span>
                                                     <span className="gdg-num-cell">{formatMoney(subtotalBruto)}</span>
                                                 </div>
-                                                <div className="gdg-grn-summary-row is-discount">
-                                                    <span>Total Potongan Diskon ({formDiskonItems.filter(d => Number(d.nilai) > 0).length} baris)</span>
-                                                    <span className="gdg-num-cell">- {formatMoney(totalDiskon)}</span>
-                                                </div>
+                                                {totalDiskon > 0 && (
+                                                    <div className="gdg-grn-summary-row is-discount">
+                                                        <span>Total Potongan Diskon ({formDiskonItems.filter(d => Number(d.nilai) > 0).length} baris)</span>
+                                                        <span className="gdg-num-cell">- {formatMoney(totalDiskon)}</span>
+                                                    </div>
+                                                )}
+                                                {totalDiskon > 0 && ppnNominal > 0 && (
+                                                    <div className="gdg-grn-summary-row">
+                                                        <span>Dasar Pengenaan Pajak (DPP)</span>
+                                                        <span className="gdg-num-cell">{formatMoney(dppNilai)}</span>
+                                                    </div>
+                                                )}
+                                                {ppnNominal > 0 && (
+                                                    <div className="gdg-grn-summary-row is-ppn">
+                                                        <span>PPN {Number(formPpnPersen) > 0 ? `(${Number(formPpnPersen)}%)` : '(Nominal Faktur)'}</span>
+                                                        <span className="gdg-num-cell">+ {formatMoney(ppnNominal)}</span>
+                                                    </div>
+                                                )}
                                             </>
                                         )}
                                         <div className="gdg-grn-summary-row is-total">
@@ -1064,7 +1203,7 @@ export default function GudangPenerimaan({ heroActionsTarget = null }) {
                                 </table>
                             </div>
 
-                            {Number(selectedGRN.diskon_total) > 0 && (
+                            {(Number(selectedGRN.diskon_total) > 0 || Number(selectedGRN.ppn_nominal) > 0) && (
                                 <div className="gdg-grn-summary-box" style={{ marginTop: '12px' }}>
                                     <div className="gdg-grn-summary-row">
                                         <span>Subtotal Nilai Barang</span>
@@ -1076,6 +1215,12 @@ export default function GudangPenerimaan({ heroActionsTarget = null }) {
                                             <span className="gdg-num-cell">- {formatMoney(d.nilai)}</span>
                                         </div>
                                     ))}
+                                    {Number(selectedGRN.ppn_nominal) > 0 && (
+                                        <div className="gdg-grn-summary-row is-ppn">
+                                            <span>PPN {Number(selectedGRN.ppn_persen) > 0 ? `(${Number(selectedGRN.ppn_persen)}%)` : '(Faktur)'}</span>
+                                            <span className="gdg-num-cell">+ {formatMoney(selectedGRN.ppn_nominal)}</span>
+                                        </div>
+                                    )}
                                     <div className="gdg-grn-summary-row is-total">
                                         <span>Total Netto Faktur (Masuk HPP Stok)</span>
                                         <strong className="gdg-po-grand-total-value gdg-num-cell">{formatMoney(selectedGRN.total_nilai)}</strong>

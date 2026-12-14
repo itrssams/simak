@@ -150,11 +150,34 @@ class PurchasingService:
         return cleaned, total_diskon
 
     @classmethod
+    def _normalize_ppn(cls, ppn_persen, ppn_nominal, dpp):
+        try:
+            pct = Decimal(str(ppn_persen if ppn_persen not in (None, '') else 0)).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+        except Exception:
+            raise ValidationError("Persentase PPN tidak valid.")
+        if pct < Decimal('0.00') or pct > Decimal('100.00'):
+            raise ValidationError("Persentase PPN harus antara 0% sampai 100%.")
+
+        if ppn_nominal not in (None, ''):
+            try:
+                nom = Decimal(str(ppn_nominal)).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+            except Exception:
+                raise ValidationError("Nominal PPN tidak valid.")
+            if nom < Decimal('0.00'):
+                raise ValidationError("Nominal PPN tidak boleh negatif.")
+        elif pct > Decimal('0.00') and dpp > Decimal('0.00'):
+            nom = (dpp * pct / Decimal('100.00')).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+        else:
+            nom = Decimal('0.00')
+
+        return pct, nom
+
+    @classmethod
     @transaction.atomic
     def create_grn(cls, tanggal, vendor_nama, items_data, user=None, po=None,
                    gudang=None, vendor_id=None, no_faktur='', tgl_jatuh_tempo=None,
                    metode_pembayaran='Kredit', kirim_keuangan=False, catatan='', tutup_po=True,
-                   diskon_items=None):
+                   diskon_items=None, ppn_persen=0, ppn_nominal=None):
         tahun = tanggal.year if hasattr(tanggal, 'year') else timezone.now().year
         nomor = NumberingSequence.get_next('GRN', tahun=tahun, width=5)
 
@@ -218,6 +241,12 @@ class PurchasingService:
                 f"Total potongan diskon (Rp {total_diskon:,.0f}) tidak boleh melebihi subtotal nilai barang (Rp {subtotal_bruto:,.0f})."
             )
 
+        dpp = max(Decimal('0.00'), subtotal_bruto - total_diskon)
+        clean_ppn_persen, clean_ppn_nominal = cls._normalize_ppn(ppn_persen, ppn_nominal, dpp)
+        grn.ppn_persen = clean_ppn_persen
+        grn.ppn_nominal = clean_ppn_nominal
+        grn.save(update_fields=['ppn_persen', 'ppn_nominal'])
+
         grn.recalculate_total()
         return grn
 
@@ -235,10 +264,12 @@ class PurchasingService:
 
         grn.recalculate_total()
 
-        # Hitung HPP net per unit (prorata proporsional bila GRN memiliki potongan diskon)
-        has_discount = grn.diskon_total > Decimal('0.00') and grn.subtotal_bruto > Decimal('0.00')
+        # Hitung HPP net per unit (prorata proporsional bila GRN memiliki potongan diskon atau PPN)
+        has_discount = grn.diskon_total > Decimal('0.00')
+        has_ppn = grn.ppn_nominal > Decimal('0.00')
+        needs_prorata = (has_discount or has_ppn) and grn.subtotal_bruto > Decimal('0.00')
         item_hpp_map = {}
-        if has_discount:
+        if needs_prorata:
             positive_items = [it for it in items if it.subtotal > Decimal('0.00')]
             remaining_net = grn.total_nilai
             for idx, it in enumerate(positive_items):
@@ -249,10 +280,16 @@ class PurchasingService:
                     remaining_net -= item_net
                 item_hpp_map[it.id] = (item_net / it.qty_dasar).quantize(Decimal('0.0001'), rounding=ROUND_HALF_UP) if it.qty_dasar > 0 else Decimal('0.0000')
 
+        prorata_tags = []
+        if has_discount:
+            prorata_tags.append("Diskon")
+        if has_ppn:
+            prorata_tags.append("PPN")
+        ket_prorata = f" · Prorata {' & '.join(prorata_tags)} GRN" if prorata_tags else ""
+
         # 1. Tambah stok via StockService & update PO fulfillment
         for item in items:
             harga_unit_hpp = item_hpp_map.get(item.id, item.harga_dasar)
-            ket_diskon = " · Prorata Diskon GRN" if has_discount else ""
             StockService.record_in(
                 barang=item.barang,
                 gudang=grn.gudang,
@@ -261,7 +298,7 @@ class PurchasingService:
                 sumber_tipe='GRN',
                 sumber_id=str(grn.id),
                 sumber_nomor=grn.nomor,
-                keterangan=f"Penerimaan {grn.nomor} dari {grn.vendor_nama} (Faktur: {grn.no_faktur or '-'}){ket_diskon}",
+                keterangan=f"Penerimaan {grn.nomor} dari {grn.vendor_nama} (Faktur: {grn.no_faktur or '-'}){ket_prorata}",
                 user=user
             )
 

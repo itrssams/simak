@@ -135,14 +135,17 @@ class AutoPostingService:
         if not items:
             return None
 
-        # Hitung nilai net per item (prorata diskon jika diskon_total > 0)
-        has_discount = grn.diskon_total > ZERO and grn.subtotal_bruto > ZERO
+        # Hitung nilai net per item (prorata diskon/PPN agar debit persediaan == total_net)
+        needs_prorata = (
+            (grn.diskon_total > ZERO or getattr(grn, 'ppn_nominal', ZERO) > ZERO)
+            and grn.subtotal_bruto > ZERO
+        )
         positive_items = [it for it in items if _quantize_money(it.subtotal) > ZERO]
         remaining_net = total_net
 
         debit_by_account: Dict[int, Dict[str, Any]] = {}
         for idx, it in enumerate(positive_items):
-            if has_discount:
+            if needs_prorata:
                 if idx == len(positive_items) - 1:
                     item_net = max(ZERO, remaining_net)
                 else:

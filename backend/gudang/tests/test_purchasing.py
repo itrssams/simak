@@ -285,3 +285,151 @@ class PurchasingTestCase(TestCase):
         self.assertEqual(res_multi.status_code, status.HTTP_200_OK)
         rows_multi = res_multi.data.get('results', res_multi.data)
         self.assertEqual([r['nomor'] for r in rows_multi], [po_kertas.nomor])
+
+    def test_grn_with_ppn_and_discount_prorates_hpp_and_reports_accurately(self):
+        from keuangan.models import UtangSupplier
+
+        barang_b, _ = Barang.objects.get_or_create(
+            kode='B1-9995',
+            defaults={
+                'nama': 'AMPLOP COKLAT PPN TEST',
+                'golongan': self.gol,
+                'satuan_dasar': self.sat_pcs,
+                'merk': 'PAPERLINE',
+            }
+        )
+        po = PurchasingService.create_po(
+            tanggal=timezone.now().date(),
+            vendor_nama='PT TOKO ATK MAJU PPN',
+            items_data=[
+                {'barang': self.barang, 'kemasan': 'BOX', 'isi': Decimal('10'), 'qty_kemasan': Decimal('1'), 'harga_kemasan': Decimal('100000')},
+                {'barang': barang_b, 'kemasan': 'BOX', 'isi': Decimal('10'), 'qty_kemasan': Decimal('2'), 'harga_kemasan': Decimal('100000')},
+            ],
+            user=self.user_maker,
+        )
+        PurchasingService.submit_po(po, self.user_maker)
+        PurchasingService.approve_po(po, self.user_kasi)
+        po_items = list(po.items.order_by('id'))
+
+        client = APIClient()
+        client.force_authenticate(user=self.user_maker)
+
+        # Persentase PPN invalid (> 100%) -> ditolak 400
+        bad_res = client.post('/api/gudang/penerimaan/', {
+            'tanggal': str(timezone.now().date()),
+            'po_id': po.id,
+            'vendor_nama': po.vendor_nama,
+            'no_faktur': 'INV-PPN-BAD',
+            'metode_pembayaran': 'Kredit',
+            'ppn_persen': 120,
+            'items': [
+                {'barang': self.barang.id, 'po_item': po_items[0].id, 'kemasan': 'BOX', 'isi': 10, 'qty_kemasan': 1, 'harga_kemasan': 100000},
+            ],
+        }, format='json')
+        self.assertEqual(bad_res.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # Subtotal 300.000 - Diskon 30.000 = DPP 270.000 + PPN 11% (29.700) = Total 299.700
+        res = client.post('/api/gudang/penerimaan/', {
+            'tanggal': str(timezone.now().date()),
+            'po_id': po.id,
+            'vendor_nama': po.vendor_nama,
+            'no_faktur': 'INV-PPN-01',
+            'metode_pembayaran': 'Kredit',
+            'ppn_persen': 11,
+            'diskon_items': [{'deskripsi': 'Diskon 10%', 'nilai': 30000}],
+            'items': [
+                {'barang': self.barang.id, 'po_item': po_items[0].id, 'kemasan': 'BOX', 'isi': 10, 'qty_kemasan': 1, 'harga_kemasan': 100000},
+                {'barang': barang_b.id, 'po_item': po_items[1].id, 'kemasan': 'BOX', 'isi': 10, 'qty_kemasan': 2, 'harga_kemasan': 100000},
+            ],
+        }, format='json')
+        self.assertEqual(res.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(Decimal(str(res.data['subtotal_bruto'])), Decimal('300000.00'))
+        self.assertEqual(Decimal(str(res.data['diskon_total'])), Decimal('30000.00'))
+        self.assertEqual(Decimal(str(res.data['ppn_persen'])), Decimal('11.00'))
+        self.assertEqual(Decimal(str(res.data['ppn_nominal'])), Decimal('29700.00'))
+        self.assertEqual(Decimal(str(res.data['total_nilai'])), Decimal('299700.00'))
+
+        grn = Penerimaan.objects.get(id=res.data['id'])
+        grn = PurchasingService.approve_grn(grn, self.user_kasi)
+        self.assertEqual(grn.status, Penerimaan.STATUS_DISETUJUI)
+
+        saldo_a = StokSaldo.objects.get(barang=self.barang, gudang=grn.gudang)
+        saldo_b = StokSaldo.objects.get(barang=barang_b, gudang=grn.gudang)
+        self.assertEqual(saldo_a.nilai, Decimal('99900.00'))
+        self.assertEqual(saldo_a.avg_cost, Decimal('9990.0000'))
+        self.assertEqual(saldo_b.nilai, Decimal('199800.00'))
+        self.assertEqual(saldo_b.avg_cost, Decimal('9990.0000'))
+        self.assertEqual(saldo_a.nilai + saldo_b.nilai, grn.total_nilai)
+
+        utang = UtangSupplier.objects.get(id=grn.utang_supplier_id)
+        self.assertEqual(utang.nominal, Decimal('299700.00'))
+
+        lap_res = client.get('/api/gudang/laporan/pembelian_vendor/', {'search': 'INV-PPN-01'})
+        self.assertEqual(lap_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(Decimal(str(lap_res.data['summary']['total_ppn'])), Decimal('29700.00'))
+        self.assertEqual(Decimal(str(lap_res.data['summary']['total_belanja'])), Decimal('299700.00'))
+
+        # Uji PPN-only (tanpa diskon) + jurnal akuntansi CoA seimbang (Debit == Kredit)
+        import calendar
+        from keuangan.models import Akun, AccountMapping, AccountingPeriod, Jurnal
+        today = timezone.now().date()
+        last_day = calendar.monthrange(today.year, today.month)[1]
+        AccountingPeriod.objects.get_or_create(
+            tahun=today.year,
+            bulan=today.month,
+            defaults={
+                'tanggal_mulai': today.replace(day=1),
+                'tanggal_selesai': today.replace(day=last_day),
+                'status': 'open',
+            },
+        )
+        akun_inv, _ = Akun.objects.get_or_create(
+            kode_akun='1140-TEST',
+            defaults={'nama_akun': 'Persediaan Test', 'tipe': 'aset_lancar', 'kategori_laporan': 'neraca', 'saldo_normal': 'debit'},
+        )
+        akun_ap, _ = Akun.objects.get_or_create(
+            kode_akun='2110-TEST',
+            defaults={'nama_akun': 'Utang Usaha Test', 'tipe': 'kewajiban_lancar', 'kategori_laporan': 'neraca', 'saldo_normal': 'kredit', 'is_reconcilable': True},
+        )
+        AccountMapping.objects.get_or_create(event_code='GRN_INVENTORY', defaults={'akun': akun_inv})
+        AccountMapping.objects.get_or_create(event_code='GRN_AP', defaults={'akun': akun_ap})
+
+        po2 = PurchasingService.create_po(
+            tanggal=today,
+            vendor_nama='PT TOKO ATK MAJU PPN 2',
+            items_data=[
+                {'barang': barang_b, 'kemasan': 'BOX', 'isi': Decimal('10'), 'qty_kemasan': Decimal('1'), 'harga_kemasan': Decimal('100000')},
+            ],
+            user=self.user_maker,
+        )
+        PurchasingService.submit_po(po2, self.user_maker)
+        PurchasingService.approve_po(po2, self.user_kasi)
+        po2_item = po2.items.first()
+
+        res_ppn_only = client.post('/api/gudang/penerimaan/', {
+            'tanggal': str(today),
+            'po_id': po2.id,
+            'vendor_nama': po2.vendor_nama,
+            'no_faktur': 'INV-PPN-ONLY',
+            'metode_pembayaran': 'Kredit',
+            'ppn_persen': 11,
+            'ppn_nominal': 11005,
+            'items': [
+                {'barang': barang_b.id, 'po_item': po2_item.id, 'kemasan': 'BOX', 'isi': 10, 'qty_kemasan': 1, 'harga_kemasan': 100000},
+            ],
+        }, format='json')
+        self.assertEqual(res_ppn_only.status_code, status.HTTP_201_CREATED)
+        grn2 = Penerimaan.objects.get(id=res_ppn_only.data['id'])
+        grn2 = PurchasingService.approve_grn(grn2, self.user_kasi)
+        self.assertEqual(grn2.ppn_nominal, Decimal('11005.00'))
+        self.assertEqual(grn2.total_nilai, Decimal('111005.00'))
+
+        jurnal = Jurnal.objects.get(source_type='gudang.Penerimaan', source_id=str(grn2.id))
+        j_items = list(jurnal.items.all())
+        tot_debit = sum(ji.debit for ji in j_items)
+        tot_kredit = sum(ji.kredit for ji in j_items)
+        self.assertEqual(tot_debit, Decimal('111005.00'))
+        self.assertEqual(tot_kredit, Decimal('111005.00'))
+
+        StokSaldo.objects.filter(barang=barang_b).delete()
+        StokLedger.objects.filter(barang=barang_b).delete()

@@ -120,6 +120,8 @@ class Penerimaan(models.Model):
     subtotal_bruto = models.DecimalField(max_digits=15, decimal_places=2, default=Decimal('0.00'))
     diskon_total = models.DecimalField(max_digits=15, decimal_places=2, default=Decimal('0.00'))
     diskon_items = models.JSONField(default=list, blank=True)
+    ppn_persen = models.DecimalField(max_digits=5, decimal_places=2, default=Decimal('0.00'))
+    ppn_nominal = models.DecimalField(max_digits=15, decimal_places=2, default=Decimal('0.00'))
     total_nilai = models.DecimalField(max_digits=15, decimal_places=2, default=Decimal('0.00'))
     status = models.CharField(max_length=20, choices=STATUS_CHOICES, default=STATUS_DRAFT, db_index=True)
     tutup_po = models.BooleanField(default=True)
@@ -164,10 +166,15 @@ class Penerimaan(models.Model):
             diskon = Decimal('0.00')
         if diskon > bruto:
             diskon = bruto
+        dpp = max(Decimal('0.00'), bruto - diskon)
+        ppn_nom = Decimal(str(self.ppn_nominal or 0))
+        if ppn_nom < Decimal('0.00'):
+            ppn_nom = Decimal('0.00')
         self.subtotal_bruto = bruto
         self.diskon_total = diskon
-        self.total_nilai = max(Decimal('0.00'), bruto - diskon)
-        self.save(update_fields=['subtotal_bruto', 'diskon_total', 'total_nilai', 'updated_at'])
+        self.ppn_nominal = ppn_nom
+        self.total_nilai = dpp + ppn_nom
+        self.save(update_fields=['subtotal_bruto', 'diskon_total', 'ppn_nominal', 'total_nilai', 'updated_at'])
 
 
 class PenerimaanItem(models.Model):
