@@ -23,6 +23,8 @@ import { SimplePagination } from '../../utils/pagination.jsx';
 import { useAuth } from '../../context/AuthContext';
 import DateField from '../../components/DateField';
 import SearchableSelect from '../../components/SearchableSelect';
+import RupiahInput from '../../components/RupiahInput';
+import { formatRupiahDisplay } from '../../utils/rupiahInput';
 
 export default function GudangPO({ heroActionsTarget = null }) {
     const navigate = useNavigate();
@@ -365,9 +367,7 @@ export default function GudangPO({ heroActionsTarget = null }) {
         }
     };
 
-    const formatMoney = (val) => {
-        return `Rp ${Number(val || 0).toLocaleString('id-ID', { minimumFractionDigits: 0, maximumFractionDigits: 0 })}`;
-    };
+    const formatMoney = (val) => formatRupiahDisplay(val);
 
     const getPoItemSummary = (items, query) => {
         if (!items || items.length === 0) return '';
@@ -450,13 +450,13 @@ export default function GudangPO({ heroActionsTarget = null }) {
                                 <td>${it.kemasan} (isi ${Number(it.isi)})</td>
                                 <td>${Number(it.qty_kemasan)} ${it.kemasan}</td>
                                 <td>${Number(it.qty_dasar)} ${it.satuan_dasar_kode}</td>
-                                <td>Rp ${Number(it.harga_kemasan).toLocaleString('id-ID')}</td>
-                                <td>Rp ${Number(it.subtotal).toLocaleString('id-ID')}</td>
+                                <td>${formatMoney(it.harga_kemasan)}</td>
+                                <td>${formatMoney(it.subtotal)}</td>
                             </tr>
                         `).join('')}
                         <tr>
                             <td colspan="8" class="total">GRAND TOTAL NILAI PESANAN:</td>
-                            <td class="total">Rp ${Number(po.total_nilai).toLocaleString('id-ID')}</td>
+                            <td class="total">${formatMoney(po.total_nilai)}</td>
                         </tr>
                     </tbody>
                 </table>
@@ -914,13 +914,12 @@ export default function GudangPO({ heroActionsTarget = null }) {
                                                     </div>
 
                                                     <div style={{ minWidth: 0 }}>
-                                                        <input
-                                                            type="number"
-                                                            min="0"
-                                                            step="any"
+                                                        <RupiahInput
                                                             value={item.harga_kemasan}
-                                                            onChange={(e) => handleItemChange(idx, 'harga_kemasan', e.target.value)}
+                                                            onChange={(numVal) => handleItemChange(idx, 'harga_kemasan', numVal)}
                                                             className="gdg-inline-input gdg-num-cell"
+                                                            style={{ textAlign: 'right', fontWeight: 600 }}
+                                                            title="Harga per kemasan (otomatis format Rp & titik, gunakan koma untuk desimal)"
                                                         />
                                                     </div>
 

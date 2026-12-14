@@ -18,6 +18,8 @@ import { useToast } from '../../context/ToastContext';
 import { SimplePagination } from '../../utils/pagination.jsx';
 import { useAuth } from '../../context/AuthContext';
 import DateField from '../../components/DateField';
+import RupiahInput from '../../components/RupiahInput';
+import { formatRupiahDisplay } from '../../utils/rupiahInput';
 
 export default function GudangPenerimaan({ heroActionsTarget = null }) {
     const navigate = useNavigate();
@@ -242,7 +244,7 @@ export default function GudangPenerimaan({ heroActionsTarget = null }) {
 
     const handlePpnNominalChange = (val) => {
         setIsPpnNominalEdited(true);
-        setFormPpnNominalManual(val);
+        setFormPpnNominalManual(val === '' ? 0 : val);
     };
 
     const subtotalBruto = useMemo(() => {
@@ -398,9 +400,7 @@ export default function GudangPenerimaan({ heroActionsTarget = null }) {
         }
     };
 
-    const formatMoney = (val) => {
-        return `Rp ${Number(val || 0).toLocaleString('id-ID', { minimumFractionDigits: 0, maximumFractionDigits: 0 })}`;
-    };
+    const formatMoney = (val) => formatRupiahDisplay(val);
 
     const heroActions = (
         <>
@@ -841,16 +841,12 @@ export default function GudangPenerimaan({ heroActionsTarget = null }) {
                                                     </div>
 
                                                     <div style={{ minWidth: 0 }}>
-                                                        <input
-                                                            type="number"
-                                                            min="0"
-                                                            step="any"
+                                                        <RupiahInput
                                                             value={item.harga_kemasan}
-                                                            onChange={(e) => handleItemChange(idx, 'harga_kemasan', e.target.value)}
+                                                            onChange={(numVal) => handleItemChange(idx, 'harga_kemasan', numVal)}
                                                             className="gdg-inline-input gdg-num-cell"
                                                             style={{ textAlign: 'right', fontWeight: 600 }}
-                                                            required
-                                                            title="Harga per kemasan faktur (dapat disesuaikan jika berbeda dengan PO)"
+                                                            title="Harga per kemasan faktur (otomatis format Rp & titik, gunakan koma untuk desimal)"
                                                         />
                                                     </div>
 
@@ -922,16 +918,12 @@ export default function GudangPenerimaan({ heroActionsTarget = null }) {
                                                                         />
                                                                     </td>
                                                                     <td>
-                                                                        <input
-                                                                            type="number"
-                                                                            min="1"
-                                                                            step="any"
+                                                                        <RupiahInput
+                                                                            value={dItem.nilai}
+                                                                            onChange={(numVal) => handleDiskonChange(dIdx, 'nilai', numVal > 0 ? numVal : '')}
                                                                             className="gdg-inline-input gdg-num-cell"
                                                                             style={{ width: '100%', textAlign: 'right', fontWeight: 600 }}
-                                                                            placeholder="0"
-                                                                            value={dItem.nilai}
-                                                                            onChange={(e) => handleDiskonChange(dIdx, 'nilai', e.target.value)}
-                                                                            onWheel={(e) => e.target.blur()}
+                                                                            placeholder="Rp 0"
                                                                             required
                                                                         />
                                                                     </td>
@@ -1010,16 +1002,12 @@ export default function GudangPenerimaan({ heroActionsTarget = null }) {
                                                     <label>
                                                         Nominal PPN (Rp){isPpnNominalEdited ? ' · Disesuaikan manual' : ''}
                                                     </label>
-                                                    <input
-                                                        type="number"
-                                                        min="0"
-                                                        step="any"
+                                                    <RupiahInput
+                                                        value={ppnNominal}
+                                                        onChange={(numVal) => handlePpnNominalChange(numVal)}
                                                         className="gdg-inline-input gdg-num-cell"
                                                         style={{ textAlign: 'right', fontWeight: 600 }}
-                                                        value={isPpnNominalEdited ? formPpnNominalManual : (ppnNominal > 0 ? String(ppnNominal) : '')}
-                                                        onChange={(e) => handlePpnNominalChange(e.target.value)}
-                                                        onWheel={(e) => e.target.blur()}
-                                                        placeholder="0"
+                                                        placeholder="Rp 0"
                                                     />
                                                 </div>
                                             </div>

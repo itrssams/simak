@@ -3903,7 +3903,7 @@
 
 .gdg-po-item-grid {
     display: grid;
-    grid-template-columns: 2.8fr 1.3fr 1.4fr 1fr 1.4fr 1.4fr 32px;
+    grid-template-columns: 2.6fr 1.2fr 1.3fr 0.95fr 1.65fr 1.4fr 32px;
     gap: 10px;
     align-items: center;
 }
@@ -4160,7 +4160,7 @@
 
 .gdg-grn-item-grid {
     display: grid;
-    grid-template-columns: 2.5fr 1.2fr 1.1fr 1fr 1fr 1.2fr 1.3fr 32px;
+    grid-template-columns: 2.3fr 1.1fr 1.05fr 0.9fr 0.9fr 1.55fr 1.3fr 32px;
     gap: 10px;
     align-items: center;
 }
