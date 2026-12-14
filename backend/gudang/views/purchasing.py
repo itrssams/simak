@@ -3,7 +3,7 @@ from rest_framework.response import Response
 from rest_framework.decorators import action
 from django.db import connection, transaction
 from django.db.models import Q
-from django.core.exceptions import ValidationError
+from django.core.exceptions import PermissionDenied, ValidationError
 
 from gudang.models import SuratPesanan, SuratPesananItem, Penerimaan, PenerimaanItem, Barang, Vendor
 from gudang.serializers.purchasing import (
@@ -66,6 +66,48 @@ class SuratPesananViewSet(viewsets.ModelViewSet):
             return Response(serializer.data, status=status.HTTP_201_CREATED)
         except ValidationError as e:
             return Response({'error': str(e.message if hasattr(e, 'message') else e)}, status=status.HTTP_400_BAD_REQUEST)
+
+    def _update_po_instance(self, request, partial=False):
+        po = self.get_object()
+        if po.status != SuratPesanan.STATUS_DRAFT:
+            return Response(
+                {'error': f'Hanya PO berstatus Draft yang dapat diedit (status saat ini: {po.status}).'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        data = request.data
+        tanggal = data.get('tanggal') if ('tanggal' in data or not partial) else po.tanggal
+        vendor_nama = data.get('vendor_nama') if ('vendor_nama' in data or not partial) else po.vendor_nama
+        vendor_id = data.get('vendor_id') if 'vendor_id' in data else po.vendor_id
+        catatan = data.get('catatan', '') if ('catatan' in data or not partial) else po.catatan
+        items = data.get('items')
+
+        if not tanggal or not str(vendor_nama or '').strip():
+            return Response({'error': 'Tanggal dan Rekanan/Vendor wajib diisi.'}, status=status.HTTP_400_BAD_REQUEST)
+        if not items:
+            return Response({'error': 'Minimal 1 item barang harus dimasukkan.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        try:
+            po = PurchasingService.update_po(
+                po=po,
+                tanggal=tanggal,
+                vendor_nama=vendor_nama,
+                items_data=items,
+                user=request.user,
+                vendor_id=vendor_id,
+                catatan=catatan,
+            )
+            return Response(self.get_serializer(po).data, status=status.HTTP_200_OK)
+        except PermissionDenied as e:
+            return Response({'error': str(e)}, status=status.HTTP_403_FORBIDDEN)
+        except ValidationError as e:
+            return Response({'error': str(e.message if hasattr(e, 'message') else e)}, status=status.HTTP_400_BAD_REQUEST)
+
+    def update(self, request, *args, **kwargs):
+        return self._update_po_instance(request, partial=False)
+
+    def partial_update(self, request, *args, **kwargs):
+        return self._update_po_instance(request, partial=True)
 
     @action(detail=True, methods=['post'])
     def submit(self, request, pk=None):

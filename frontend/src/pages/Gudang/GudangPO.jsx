@@ -15,7 +15,8 @@ import {
     X,
     Check,
     ReceiptText,
-    ChevronDown
+    ChevronDown,
+    Pencil
 } from 'lucide-react';
 import api from '../../api/axiosConfig';
 import { useToast } from '../../context/ToastContext';
@@ -48,6 +49,7 @@ export default function GudangPO({ heroActionsTarget = null }) {
 
     // Modals
     const [showCreateModal, setShowCreateModal] = useState(false);
+    const [editingPO, setEditingPO] = useState(null);
     const [showDetailModal, setShowDetailModal] = useState(false);
     const [selectedPO, setSelectedPO] = useState(null);
 
@@ -149,12 +151,40 @@ export default function GudangPO({ heroActionsTarget = null }) {
 
     const handleOpenCreate = () => {
         fetchVendors();
+        setEditingPO(null);
         setFormDate(new Date().toISOString().slice(0, 10));
         setFormVendor({ id: null, nama: '' });
         setFormCatatan('');
         setFormItems([
             { barang_id: '', kemasan: 'PCS', isi: 1, qty_kemasan: 1, harga_kemasan: 0, subtotal: 0 }
         ]);
+        setShowCreateModal(true);
+    };
+
+    const handleOpenEdit = (po) => {
+        if (!po || po.status !== 'DRAFT') return;
+        fetchVendors();
+        setEditingPO(po);
+        setFormDate(po.tanggal || new Date().toISOString().slice(0, 10));
+        setFormVendor({ id: po.vendor_id || null, nama: po.vendor_nama || '' });
+        setFormCatatan(po.catatan || '');
+        const mappedItems = (po.items || []).map((it) => {
+            const qty = Number(it.qty_kemasan) || 1;
+            const harga = Number(it.harga_kemasan) || 0;
+            return {
+                barang_id: it.barang ? String(it.barang) : '',
+                kemasan: it.kemasan || it.satuan_dasar_kode || 'PCS',
+                isi: Number(it.isi) || 1,
+                qty_kemasan: qty,
+                harga_kemasan: harga,
+                subtotal: Number(it.subtotal ?? (qty * harga)) || 0,
+            };
+        });
+        setFormItems(
+            mappedItems.length > 0
+                ? mappedItems
+                : [{ barang_id: '', kemasan: 'PCS', isi: 1, qty_kemasan: 1, harga_kemasan: 0, subtotal: 0 }]
+        );
         setShowCreateModal(true);
     };
 
@@ -224,27 +254,35 @@ export default function GudangPO({ heroActionsTarget = null }) {
             return;
         }
 
+        const payload = {
+            tanggal: formDate,
+            vendor_id: formVendor.id,
+            vendor_nama: formVendor.nama,
+            catatan: formCatatan,
+            items: validItems.map(it => ({
+                barang: it.barang_id,
+                kemasan: it.kemasan,
+                isi: it.isi,
+                qty_kemasan: it.qty_kemasan,
+                harga_kemasan: it.harga_kemasan
+            }))
+        };
+
         setSaving(true);
         try {
-            await api.post('/gudang/po/', {
-                tanggal: formDate,
-                vendor_id: formVendor.id,
-                vendor_nama: formVendor.nama,
-                catatan: formCatatan,
-                items: validItems.map(it => ({
-                    barang: it.barang_id,
-                    kemasan: it.kemasan,
-                    isi: it.isi,
-                    qty_kemasan: it.qty_kemasan,
-                    harga_kemasan: it.harga_kemasan
-                }))
-            });
-            toast.success('Surat Pesanan (PO) berhasil dibuat sebagai Draft.');
+            if (editingPO) {
+                await api.put(`/gudang/po/${editingPO.id}/`, payload);
+                toast.success(`Draft Surat Pesanan ${editingPO.nomor} berhasil diperbarui.`);
+            } else {
+                await api.post('/gudang/po/', payload);
+                toast.success('Surat Pesanan (PO) berhasil dibuat sebagai Draft.');
+            }
+            setEditingPO(null);
             setShowCreateModal(false);
             fetchPOs();
         } catch (err) {
-            console.error('Create PO failed', err);
-            const msg = err.response?.data?.error || 'Gagal membuat Surat Pesanan.';
+            console.error('Save PO failed', err);
+            const msg = err.response?.data?.error || (editingPO ? 'Gagal memperbarui Draft Surat Pesanan.' : 'Gagal membuat Surat Pesanan.');
             toast.error(String(msg));
         } finally {
             setSaving(false);
@@ -654,17 +692,27 @@ export default function GudangPO({ heroActionsTarget = null }) {
                                                     >
                                                         <Printer size={14} />
                                                     </button>
-                                                    {/* Draft: Ajukan */}
+                                                    {/* Draft: Edit & Ajukan */}
                                                     {isDraft && (
-                                                        <button
-                                                            type="button"
-                                                            className="gdg-btn-stripe primary gdg-po-ajukan-btn"
-                                                            onClick={() => handleActionSubmitToKasi(po)}
-                                                            title="Ajukan ke Kepala Seksi / Atasan"
-                                                        >
-                                                            <Send size={12} />
-                                                            <span>Ajukan</span>
-                                                        </button>
+                                                        <>
+                                                            <button
+                                                                type="button"
+                                                                className="gdg-brg-icon-btn"
+                                                                onClick={() => handleOpenEdit(po)}
+                                                                title="Edit Draft PO"
+                                                            >
+                                                                <Pencil size={14} />
+                                                            </button>
+                                                            <button
+                                                                type="button"
+                                                                className="gdg-btn-stripe primary gdg-po-ajukan-btn"
+                                                                onClick={() => handleActionSubmitToKasi(po)}
+                                                                title="Ajukan ke Kepala Seksi / Atasan"
+                                                            >
+                                                                <Send size={12} />
+                                                                <span>Ajukan</span>
+                                                            </button>
+                                                        </>
                                                     )}
 
                                                     {/* Menunggu: Approve & Reject */}
@@ -741,20 +789,25 @@ export default function GudangPO({ heroActionsTarget = null }) {
                 />
             </section>
 
-            {/* MODAL BUAT SURAT PESANAN (PO) */}
+            {/* MODAL BUAT / EDIT DRAFT SURAT PESANAN (PO) */}
             {showCreateModal && createPortal(
-                <div className="gdg-modal-backdrop" onClick={() => setShowCreateModal(false)}>
+                <div className="gdg-modal-backdrop" onClick={() => { if (!saving) { setEditingPO(null); setShowCreateModal(false); } }}>
                     <div className="gdg-modal gdg-po-modal-wide" onClick={(e) => e.stopPropagation()}>
                         <div className="gdg-modal-head">
                             <div className="gdg-modal-header-text">
-                                <h3>Buat Surat Pesanan Barang (PO / SPB)</h3>
-                                <p>Pilih rekanan penyedia dan tentukan rincian item barang yang akan dipesan ke distributor.</p>
+                                <h3>{editingPO ? `Edit Draft Surat Pesanan: ${editingPO.nomor}` : 'Buat Surat Pesanan Barang (PO / SPB)'}</h3>
+                                <p>
+                                    {editingPO
+                                        ? 'Perbarui rekanan, tanggal, catatan, atau rincian item barang sebelum diajukan.'
+                                        : 'Pilih rekanan penyedia dan tentukan rincian item barang yang akan dipesan ke distributor.'}
+                                </p>
                             </div>
                             <button
                                 type="button"
                                 className="gdg-brg-icon-btn"
-                                onClick={() => setShowCreateModal(false)}
+                                onClick={() => { setEditingPO(null); setShowCreateModal(false); }}
                                 title="Tutup Modal"
+                                disabled={saving}
                             >
                                 <X size={16} />
                             </button>
@@ -855,10 +908,15 @@ export default function GudangPO({ heroActionsTarget = null }) {
 
                                         {formItems.map((item, idx) => {
                                             const selectedBrg = barangList.find(b => String(b.id) === String(item.barang_id));
-                                            const kemasanOptions = selectedBrg ? [
+                                            const baseKemasanOptions = selectedBrg ? [
                                                 { nama: selectedBrg.satuan_dasar?.kode, isi: 1 },
                                                 ...(selectedBrg.kemasan_list || []).map(k => ({ nama: k.nama_kemasan, isi: Number(k.isi_per_kemasan) }))
                                             ] : [];
+                                            const kemasanOptions = (
+                                                item.kemasan && !baseKemasanOptions.some(k => k.nama === item.kemasan)
+                                            )
+                                                ? [...baseKemasanOptions, { nama: item.kemasan, isi: Number(item.isi) || 1 }]
+                                                : baseKemasanOptions;
 
                                             return (
                                                 <div key={idx} className="gdg-po-item-grid gdg-item-row">
@@ -956,11 +1014,11 @@ export default function GudangPO({ heroActionsTarget = null }) {
                             </div>
 
                             <div className="gdg-modal-foot">
-                                <button type="button" className="gdg-btn-stripe secondary" onClick={() => setShowCreateModal(false)} disabled={saving}>
+                                <button type="button" className="gdg-btn-stripe secondary" onClick={() => { setEditingPO(null); setShowCreateModal(false); }} disabled={saving}>
                                     Batal
                                 </button>
                                 <button type="submit" className="gdg-btn-stripe primary" disabled={saving}>
-                                    {saving ? 'Menyimpan...' : 'Simpan Sebagai Draft'}
+                                    {saving ? 'Menyimpan...' : (editingPO ? 'Simpan Perubahan Draft' : 'Simpan Sebagai Draft')}
                                 </button>
                             </div>
                         </form>
@@ -1163,6 +1221,21 @@ export default function GudangPO({ heroActionsTarget = null }) {
                                     <Printer size={14} />
                                     <span>Cetak SPB / PO</span>
                                 </button>
+                                {selectedPO.status === 'DRAFT' && (
+                                    <button
+                                        type="button"
+                                        className="gdg-btn-stripe primary"
+                                        onClick={() => {
+                                            const draftPo = selectedPO;
+                                            setShowDetailModal(false);
+                                            handleOpenEdit(draftPo);
+                                        }}
+                                        title="Edit Draft PO Ini"
+                                    >
+                                        <Pencil size={14} />
+                                        <span>Edit Draft PO</span>
+                                    </button>
+                                )}
                                 {selectedPO.status === 'DISETUJUI' && (
                                     <>
                                         <button

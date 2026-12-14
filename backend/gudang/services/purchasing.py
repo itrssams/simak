@@ -1,7 +1,7 @@
 from decimal import Decimal, ROUND_HALF_UP
 from django.db import transaction
 from django.utils import timezone
-from django.core.exceptions import ValidationError
+from django.core.exceptions import PermissionDenied, ValidationError
 
 from gudang.models import (
     SuratPesanan, SuratPesananItem, Penerimaan, PenerimaanItem,
@@ -35,22 +35,24 @@ class PurchasingService:
 
         return True
 
+    @staticmethod
+    def _check_draft_editor_permission(user, creator):
+        if not user or not user.is_authenticated:
+            raise PermissionDenied("Pengguna harus login untuk mengedit Draft PO.")
+        if (
+            user.is_superuser
+            or getattr(user, 'username', '') == 'super'
+            or getattr(user, 'is_logistik', False)
+            or getattr(user, 'view_logistik', False)
+            or getattr(user, 'role', None) in ['koordinator', 'kepala_seksi', 'manajer', 'wakil_direktur', 'direktur']
+            or (creator and creator.id == user.id)
+        ):
+            return True
+        raise PermissionDenied("Hanya pembuat dokumen, petugas logistik, atau Koordinator yang dapat mengedit Draft PO ini.")
+
     @classmethod
-    @transaction.atomic
-    def create_po(cls, tanggal, vendor_nama, items_data, user=None, vendor_id=None, catatan=''):
-        tahun = tanggal.year if hasattr(tanggal, 'year') else timezone.now().year
-        nomor = NumberingSequence.get_next('PO', tahun=tahun, width=5)
-
-        po = SuratPesanan.objects.create(
-            nomor=nomor,
-            tanggal=tanggal,
-            vendor_id=vendor_id,
-            vendor_nama=str(vendor_nama).strip(),
-            catatan=catatan,
-            status=SuratPesanan.STATUS_DRAFT,
-            created_by=user
-        )
-
+    def _replace_po_items(cls, po, items_data):
+        po.items.all().delete()
         for item in items_data:
             barang = item['barang']
             if isinstance(barang, (int, str)):
@@ -72,8 +74,47 @@ class PurchasingService:
                 qty_kemasan=qty_kemasan,
                 harga_kemasan=harga_kemasan
             )
-
         po.recalculate_total()
+
+    @classmethod
+    @transaction.atomic
+    def create_po(cls, tanggal, vendor_nama, items_data, user=None, vendor_id=None, catatan=''):
+        tahun = tanggal.year if hasattr(tanggal, 'year') else timezone.now().year
+        nomor = NumberingSequence.get_next('PO', tahun=tahun, width=5)
+
+        po = SuratPesanan.objects.create(
+            nomor=nomor,
+            tanggal=tanggal,
+            vendor_id=vendor_id,
+            vendor_nama=str(vendor_nama).strip(),
+            catatan=catatan,
+            status=SuratPesanan.STATUS_DRAFT,
+            created_by=user
+        )
+
+        cls._replace_po_items(po, items_data)
+        return po
+
+    @classmethod
+    @transaction.atomic
+    def update_po(cls, po, tanggal, vendor_nama, items_data, user=None, vendor_id=None, catatan=''):
+        po = SuratPesanan.objects.select_for_update().get(pk=po.pk)
+        if po.status != SuratPesanan.STATUS_DRAFT:
+            raise ValidationError(f"Hanya PO berstatus Draft yang dapat diedit (status saat ini: {po.status}).")
+        if po.penerimaan_list.exists():
+            raise ValidationError("PO sudah memiliki dokumen penerimaan (GRN) terkait dan tidak dapat diedit.")
+        if not items_data:
+            raise ValidationError("Minimal 1 item barang harus dimasukkan.")
+
+        cls._check_draft_editor_permission(user, po.created_by)
+
+        po.tanggal = tanggal
+        po.vendor_id = vendor_id
+        po.vendor_nama = str(vendor_nama).strip()
+        po.catatan = catatan
+        po.save(update_fields=['tanggal', 'vendor_id', 'vendor_nama', 'catatan', 'updated_at'])
+
+        cls._replace_po_items(po, items_data)
         return po
 
     @classmethod

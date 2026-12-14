@@ -433,3 +433,63 @@ class PurchasingTestCase(TestCase):
 
         StokSaldo.objects.filter(barang=barang_b).delete()
         StokLedger.objects.filter(barang=barang_b).delete()
+
+    def test_edit_draft_po_only(self):
+        barang_b, _ = Barang.objects.get_or_create(
+            kode='B1-9994',
+            defaults={
+                'nama': 'MAP PLASTIK EDIT TEST',
+                'golongan': self.gol,
+                'satuan_dasar': self.sat_pcs,
+                'merk': 'BANTEX',
+            }
+        )
+        po = PurchasingService.create_po(
+            tanggal=timezone.now().date(),
+            vendor_nama='PT TOKO ATK MAJU DRAFT',
+            items_data=[
+                {'barang': self.barang, 'kemasan': 'BOX', 'isi': Decimal('5'), 'qty_kemasan': Decimal('2'), 'harga_kemasan': Decimal('10000')},
+            ],
+            catatan='Catatan awal',
+            user=self.user_maker,
+        )
+
+        # User biasa bukan pembuat dan bukan logistik -> ditolak 403
+        other_user, _ = User.objects.get_or_create(username='non_logistik_edit_po', defaults={'role': 'karyawan'})
+        other_client = APIClient()
+        other_client.force_authenticate(user=other_user)
+        forbid_res = other_client.put(f'/api/gudang/po/{po.id}/', {
+            'tanggal': str(po.tanggal),
+            'vendor_nama': 'UBAH',
+            'items': [{'barang': self.barang.id, 'kemasan': 'BOX', 'isi': 5, 'qty_kemasan': 1, 'harga_kemasan': 5000}],
+        }, format='json')
+        self.assertEqual(forbid_res.status_code, status.HTTP_403_FORBIDDEN)
+
+        # Pembuat dapat mengedit Draft PO (mengubah vendor, catatan, daftar item & harga koma)
+        client = APIClient()
+        client.force_authenticate(user=self.user_maker)
+        update_payload = {
+            'tanggal': str(po.tanggal),
+            'vendor_nama': 'PT TOKO ATK MAJU DRAFT REVISI',
+            'catatan': 'Catatan revisi',
+            'items': [
+                {'barang': barang_b.id, 'kemasan': 'PCS', 'isi': 1, 'qty_kemasan': 3, 'harga_kemasan': 6792.5},
+            ],
+        }
+        ok_res = client.put(f'/api/gudang/po/{po.id}/', update_payload, format='json')
+        self.assertEqual(ok_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(ok_res.data['vendor_nama'], 'PT TOKO ATK MAJU DRAFT REVISI')
+        self.assertEqual(ok_res.data['catatan'], 'Catatan revisi')
+        self.assertEqual(len(ok_res.data['items']), 1)
+        self.assertEqual(ok_res.data['items'][0]['barang'], barang_b.id)
+        self.assertEqual(Decimal(str(ok_res.data['total_nilai'])), Decimal('20377.50'))
+
+        # Setelah diajukan (MENUNGGU_APPROVAL) -> edit ditolak 400
+        PurchasingService.submit_po(po, self.user_maker)
+        blocked_waiting = client.put(f'/api/gudang/po/{po.id}/', update_payload, format='json')
+        self.assertEqual(blocked_waiting.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # Setelah ditolak (DITOLAK) -> juga tidak bisa diedit (khusus DRAFT saja)
+        PurchasingService.reject_po(po, self.user_kasi, 'Ditolak test')
+        blocked_rejected = client.put(f'/api/gudang/po/{po.id}/', update_payload, format='json')
+        self.assertEqual(blocked_rejected.status_code, status.HTTP_400_BAD_REQUEST)
