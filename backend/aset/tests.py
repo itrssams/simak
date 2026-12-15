@@ -157,21 +157,51 @@ class AsetAndPerbaikanTests(APITestCase):
 
         res1 = self.client.post(
             '/api/aset/aset/',
-            self._valid_asset_payload(nomor_seri='SN-USG-001', kode_aset='AM.USG.0001'),
+            self._valid_asset_payload(
+                nomor_seri='SN-USG-001',
+                nomor_registrasi='REG-USG-001',
+                kode_aset='AM.USG.0001',
+            ),
             format='multipart',
         )
         self.assertEqual(res1.status_code, status.HTTP_201_CREATED)
 
-        # Duplikat nomor seri
+        # Duplikat nomor seri dan nomor registrasi (termasuk tanda "-" maupun nilai sama) DIPERBOLEHKAN
         res_dup_sn = self.client.post(
             '/api/aset/aset/',
-            self._valid_asset_payload(nomor_seri='SN-USG-001', kode_aset='AM.USG.0002'),
+            self._valid_asset_payload(
+                nomor_seri='SN-USG-001',
+                nomor_registrasi='REG-USG-001',
+                kode_aset='AM.USG.0002',
+            ),
             format='multipart',
         )
-        self.assertEqual(res_dup_sn.status_code, status.HTTP_400_BAD_REQUEST)
-        self.assertIn('nomor_seri', res_dup_sn.data)
+        self.assertEqual(res_dup_sn.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(res_dup_sn.data['nomor_seri'], 'SN-USG-001')
+        self.assertEqual(res_dup_sn.data['nomor_registrasi'], 'REG-USG-001')
 
-        # Duplikat kode aset
+        res_dash1 = self.client.post(
+            '/api/aset/aset/',
+            self._valid_asset_payload(nomor_seri='-', nomor_registrasi='-', deskripsi='Tensimeter 1'),
+            format='multipart',
+        )
+        res_dash2 = self.client.post(
+            '/api/aset/aset/',
+            self._valid_asset_payload(nomor_seri='-', nomor_registrasi='-', deskripsi='Tensimeter 2'),
+            format='multipart',
+        )
+        self.assertEqual(res_dash1.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(res_dash2.status_code, status.HTTP_201_CREATED)
+
+        # Edit aset ke nomor_seri & nomor_registrasi yang sudah dipakai aset lain juga DIPERBOLEHKAN
+        res_patch_dup = self.client.patch(
+            f"/api/aset/aset/{res_dash2.data['id']}/",
+            {'nomor_seri': 'SN-USG-001', 'nomor_registrasi': 'REG-USG-001'},
+            format='multipart',
+        )
+        self.assertEqual(res_patch_dup.status_code, status.HTTP_200_OK)
+
+        # Duplikat kode aset tetap ditolak
         res_dup_kd = self.client.post(
             '/api/aset/aset/',
             self._valid_asset_payload(nomor_seri='SN-USG-002', kode_aset='AM.USG.0001'),

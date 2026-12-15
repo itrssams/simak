@@ -552,19 +552,8 @@ class AsetInputSerializer(serializers.ModelSerializer):
             if not foto_awal:
                 errors['foto_awal'] = 'Foto kondisi awal wajib diunggah saat pendaftaran aset baru.'
 
-        # 2. Handling Anti Duplikat
-        # 2a. Anti Duplikat Nomor Seri (S/N)
-        nomor_seri = (data.get('nomor_seri') if 'nomor_seri' in data else getattr(self.instance, 'nomor_seri', '')) or ''
-        if nomor_seri.strip():
-            sn_clean = nomor_seri.strip()
-            sn_qs = Aset.objects.filter(nomor_seri__iexact=sn_clean)
-            if self.instance:
-                sn_qs = sn_qs.exclude(pk=self.instance.pk)
-            if sn_qs.exists():
-                existing = sn_qs.first()
-                errors['nomor_seri'] = f'Nomor seri "{sn_clean}" sudah terdaftar pada aset {existing.kode_aset} ({existing.deskripsi}).'
-
-        # 2b. Anti Duplikat Kode Aset (jika diisi manual)
+        # 2. Handling Anti Duplikat Kode Aset (jika diisi manual)
+        # Catatan: nomor_seri dan nomor_registrasi diperbolehkan duplikat (mis. "-" atau batch identik).
         kode_aset = (data.get('kode_aset') if 'kode_aset' in data else getattr(self.instance, 'kode_aset', '')) or ''
         if kode_aset.strip():
             kd_clean = kode_aset.strip()
