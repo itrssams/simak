@@ -1,7 +1,7 @@
 from rest_framework import viewsets, permissions, filters, status
 from rest_framework.response import Response
 from rest_framework.decorators import action
-from django.core.exceptions import ValidationError
+from django.core.exceptions import PermissionDenied, ValidationError
 from django.db.models import Q, Sum
 from django.utils import timezone
 
@@ -219,6 +219,47 @@ class PermintaanViewSet(viewsets.ModelViewSet):
             return Response({'error': str(e.message if hasattr(e, 'message') else e)}, status=status.HTTP_400_BAD_REQUEST)
         except Exception as e:
             return Response({'error': f"Gagal membuat permohonan: {str(e)}"}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+    def _update_permintaan_instance(self, request, partial=False):
+        permintaan = self.get_object()
+        data = request.data
+
+        if 'items' in data:
+            items = data.get('items')
+            if not items:
+                return Response({'error': 'Minimal 1 item barang harus dimasukkan.'}, status=status.HTTP_400_BAD_REQUEST)
+        elif not partial:
+            return Response({'error': 'Minimal 1 item barang harus dimasukkan.'}, status=status.HTTP_400_BAD_REQUEST)
+        else:
+            items = None
+
+        ruang_id = data.get('ruang') if 'ruang' in data else None
+        tanggal = data.get('tanggal') if ('tanggal' in data or not partial) else None
+        catatan = data.get('catatan', '') if ('catatan' in data or not partial) else None
+
+        try:
+            permintaan = DistributionService.update_permintaan(
+                permintaan=permintaan,
+                user=request.user,
+                items_data=items,
+                tanggal=tanggal,
+                catatan=catatan,
+                ruang=ruang_id,
+            )
+            permintaan = self.get_queryset().get(pk=permintaan.pk)
+            return Response(self.get_serializer(permintaan).data, status=status.HTTP_200_OK)
+        except PermissionDenied as e:
+            return Response({'error': str(e)}, status=status.HTTP_403_FORBIDDEN)
+        except ValidationError as e:
+            return Response({'error': str(e.message if hasattr(e, 'message') else e)}, status=status.HTTP_400_BAD_REQUEST)
+        except Exception as e:
+            return Response({'error': f"Gagal memperbarui permohonan: {str(e)}"}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+    def update(self, request, *args, **kwargs):
+        return self._update_permintaan_instance(request, partial=False)
+
+    def partial_update(self, request, *args, **kwargs):
+        return self._update_permintaan_instance(request, partial=True)
 
     @action(detail=True, methods=['post'])
     def submit(self, request, pk=None):

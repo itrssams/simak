@@ -34,8 +34,8 @@ export function formatConcurrentEntryText(entry) {
     return `Minta ${formatQtyNumber(entry.qty_minta)} ${entry.satuan}`;
 }
 
-export function useConcurrentPermintaanCheck({ isOpen, ruangId, formItems }) {
-    const [duplicateInfo, setDuplicateInfo] = useState({ ruang_nama: '', duplicates: [] });
+export function useConcurrentPermintaanCheck({ isOpen, ruangId, formItems, excludePermintaanId = null }) {
+    const [duplicateInfo, setDuplicateInfo] = useState({ requestKey: '', ruang_nama: '', duplicates: [] });
 
     const barangIdsKey = useMemo(() => {
         const ids = Array.from(
@@ -44,22 +44,28 @@ export function useConcurrentPermintaanCheck({ isOpen, ruangId, formItems }) {
         return ids.join(',');
     }, [formItems]);
 
+    const currentRequestKey = useMemo(() => {
+        if (!isOpen || !barangIdsKey) return '';
+        return `${ruangId || ''}|${barangIdsKey}|${excludePermintaanId || ''}`;
+    }, [isOpen, ruangId, barangIdsKey, excludePermintaanId]);
+
     useEffect(() => {
-        if (!isOpen || !barangIdsKey) return undefined;
+        if (!currentRequestKey) return undefined;
         let cancelled = false;
         const timer = setTimeout(() => {
             const ids = barangIdsKey.split(',').map(Number).filter(Boolean);
-            checkPermintaanDuplicatesApi({ ruangId, barangIds: ids })
+            checkPermintaanDuplicatesApi({ ruangId, barangIds: ids, excludePermintaanId })
                 .then((res) => {
                     if (!cancelled) {
                         setDuplicateInfo({
+                            requestKey: currentRequestKey,
                             ruang_nama: res.ruang_nama || '',
                             duplicates: res.duplicates || [],
                         });
                     }
                 })
                 .catch(() => {
-                    if (!cancelled) setDuplicateInfo({ ruang_nama: '', duplicates: [] });
+                    if (!cancelled) setDuplicateInfo({ requestKey: currentRequestKey, ruang_nama: '', duplicates: [] });
                 });
         }, 180);
 
@@ -67,7 +73,7 @@ export function useConcurrentPermintaanCheck({ isOpen, ruangId, formItems }) {
             cancelled = true;
             clearTimeout(timer);
         };
-    }, [isOpen, ruangId, barangIdsKey]);
+    }, [currentRequestKey, ruangId, barangIdsKey, excludePermintaanId]);
 
     const selectedIdSet = useMemo(
         () => new Set(barangIdsKey ? barangIdsKey.split(',').map(Number) : []),
@@ -75,12 +81,12 @@ export function useConcurrentPermintaanCheck({ isOpen, ruangId, formItems }) {
     );
 
     const visibleDuplicates = useMemo(() => {
-        if (!isOpen || !selectedIdSet.size) return [];
+        if (!currentRequestKey || duplicateInfo.requestKey !== currentRequestKey || !selectedIdSet.size) return [];
         return (duplicateInfo.duplicates || []).filter((d) => selectedIdSet.has(Number(d.barang_id)));
-    }, [isOpen, selectedIdSet, duplicateInfo.duplicates]);
+    }, [currentRequestKey, duplicateInfo, selectedIdSet]);
 
     return {
-        ruangNama: duplicateInfo.ruang_nama,
+        ruangNama: duplicateInfo.requestKey === currentRequestKey ? duplicateInfo.ruang_nama : '',
         duplicates: visibleDuplicates,
     };
 }

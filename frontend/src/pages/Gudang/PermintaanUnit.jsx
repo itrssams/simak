@@ -23,6 +23,7 @@ import {
     Lock,
     MoreHorizontal,
     Ban,
+    Pencil,
 } from 'lucide-react';
 import api from '../../api/axiosConfig';
 import { useAuth } from '../../context/AuthContext';
@@ -64,8 +65,9 @@ export default function PermintaanUnit() {
     const [filterRuang, setFilterRuang] = useState('');
     const [filterStatus, setFilterStatus] = useState('');
 
-    // Modal: Buat Permintaan Baru
+    // Modal: Buat / Edit Permintaan Barang
     const [showCreateModal, setShowCreateModal] = useState(false);
+    const [editingReq, setEditingReq] = useState(null);
     const [saving, setSaving] = useState(false);
     const [formRuangId, setFormRuangId] = useState('');
     const [formTanggal, setFormTanggal] = useState(() => new Date().toISOString().slice(0, 10));
@@ -120,7 +122,7 @@ export default function PermintaanUnit() {
             try {
                 const [resRuang, resBarang] = await Promise.all([
                     api.get('/gudang/ruang/'),
-                    api.get('/gudang/barang/?page_size=1000&is_active=true')
+                    api.get('/gudang/barang/?page_size=1000&is_active=true&hide_stok=1')
                 ]);
                 const ruangs = resRuang.data || [];
                 setRuangList(ruangs);
@@ -190,21 +192,29 @@ export default function PermintaanUnit() {
         });
     }, [ruangList, isLogistikAdmin, userUnitId, userRuang, userUnitNama]);
 
-    // Options for SearchableSelect (tetap izinkan memilih barang stok 0 untuk antrean pengadaan)
+    const isBarangStokHabis = (barang) => Boolean(
+        barang && (
+            barang.is_stok_habis !== undefined
+                ? barang.is_stok_habis
+                : Number(barang.stok_saat_ini || 0) <= 0
+        )
+    );
+
+    // Options for SearchableSelect (sembunyikan angka stok; hanya beri tahu bila stok habis)
     const barangOptions = useMemo(() => {
         return (barangList || []).map((b) => {
-            const stokNum = Number(b.stok_saat_ini || 0);
-            const isHabis = stokNum <= 0;
+            const isHabis = isBarangStokHabis(b);
             return {
                 value: String(b.id),
-                label: b.kode ? `[${b.kode}] ${b.nama}${isHabis ? ' • [Stok 0 · Pengadaan]' : ''}` : b.nama,
+                label: b.kode
+                    ? `[${b.kode}] ${b.nama}${isHabis ? ' • [Stok Habis]' : ''}`
+                    : `${b.nama}${isHabis ? ' • [Stok Habis]' : ''}`,
                 subtext: [
                     b.kode,
                     b.golongan?.nama ? `Gol: ${b.golongan.nama}` : '',
                     b.satuan_dasar?.kode ? `Satuan: ${b.satuan_dasar.kode}` : '',
-                    `Stok: ${stokNum.toLocaleString('id-ID')}${isHabis ? ' (Kosong · Bisa diajukan)' : ''}`
+                    isHabis ? 'Stok habis · Dapat diajukan untuk pengadaan' : ''
                 ].filter(Boolean).join(' • '),
-                tag: isHabis ? 'PENGADAAN' : (b.satuan_dasar?.kode || undefined),
             };
         });
     }, [barangList]);
@@ -294,16 +304,36 @@ export default function PermintaanUnit() {
         return { total, menunggu, disetujui, prosesSebagian, selesai, ditolak };
     }, [requests, unfilteredTotal]);
 
-    // ── Form Permintaan Handlers ──
+    // ── Form Permintaan Handlers (Buat & Edit) ──
     const handleOpenCreateModal = () => {
+        setEditingReq(null);
         if (userRuang?.id) {
             setFormRuangId(String(userRuang.id));
+        } else {
+            setFormRuangId('');
         }
         setFormTanggal(new Date().toISOString().slice(0, 10));
         setFormCatatan('');
         setFormItems([
             { barang_id: '', qty: 1, satuan: 'PCS', keterangan: '' }
         ]);
+        setShowCreateModal(true);
+    };
+
+    const handleOpenEditModal = (req) => {
+        if (!req) return;
+        setEditingReq(req);
+        setFormRuangId(req.ruang ? String(req.ruang) : (userRuang?.id ? String(userRuang.id) : ''));
+        setFormTanggal(req.tanggal || new Date().toISOString().slice(0, 10));
+        setFormCatatan(req.catatan || '');
+        const mappedItems = (req.items || []).map(it => ({
+            barang_id: it.barang ? String(it.barang) : '',
+            qty: Number(it.qty_minta || 1),
+            satuan: it.satuan || it.satuan_dasar_kode || 'PCS',
+            keterangan: it.keterangan || '',
+        }));
+        setFormItems(mappedItems.length ? mappedItems : [{ barang_id: '', qty: 1, satuan: 'PCS', keterangan: '' }]);
+        setShowDetailModal(false);
         setShowCreateModal(true);
     };
 
@@ -335,18 +365,23 @@ export default function PermintaanUnit() {
     const executeSubmitCreate = async (payload, effectiveRuangId) => {
         setSaving(true);
         try {
-            await api.post('/gudang/permintaan/', payload);
-
-            if (!effectiveRuangId) {
-                api.get('/gudang/ruang/').then(r => setRuangList(r.data || [])).catch(() => {});
+            if (editingReq) {
+                await api.put(`/gudang/permintaan/${editingReq.id}/`, payload);
+                toast.success(`Permintaan ${editingReq.nomor} berhasil diperbarui!`);
+            } else {
+                await api.post('/gudang/permintaan/', payload);
+                if (!effectiveRuangId) {
+                    api.get('/gudang/ruang/').then(r => setRuangList(r.data || [])).catch(() => {});
+                }
+                toast.success('Permintaan barang berhasil diajukan!');
             }
 
-            toast.success('Permintaan barang berhasil diajukan!');
             setPendingDuplicateConfirm(null);
             setShowCreateModal(false);
+            setEditingReq(null);
             fetchRequests();
         } catch (err) {
-            toast.error(err.response?.data?.error || err.message || 'Gagal mengajukan permohonan.');
+            toast.error(err.response?.data?.error || err.message || (editingReq ? 'Gagal memperbarui permohonan.' : 'Gagal mengajukan permohonan.'));
         } finally {
             setSaving(false);
         }
@@ -355,7 +390,7 @@ export default function PermintaanUnit() {
     const handleSubmitCreate = async (e) => {
         e.preventDefault();
 
-        const effectiveRuangId = formRuangId || userRuang?.id;
+        const effectiveRuangId = formRuangId || editingReq?.ruang || userRuang?.id;
         if (!effectiveRuangId && !userUnitNama) {
             toast.error('Unit pemohon tidak terdeteksi pada profil akun Anda. Hubungi administrator.');
             return;
@@ -377,7 +412,7 @@ export default function PermintaanUnit() {
             ruang: effectiveRuangId || undefined,
             tanggal: formTanggal,
             catatan: formCatatan,
-            auto_submit: true, // Status otomatis MENUNGGU siap diverifikasi Koordinator
+            ...(editingReq ? {} : { auto_submit: true }), // Saat buat baru: otomatis MENUNGGU siap diverifikasi
             items: validItems.map(it => ({
                 barang: it.barang_id,
                 qty_minta: it.qty,
@@ -391,11 +426,12 @@ export default function PermintaanUnit() {
             const dupRes = await checkPermintaanDuplicatesApi({
                 ruangId: effectiveRuangId,
                 barangIds: validItems.map(it => it.barang_id),
+                excludePermintaanId: editingReq?.id || null,
             });
             if (dupRes?.has_duplicates && dupRes.duplicates?.length > 0) {
                 setSaving(false);
                 setPendingDuplicateConfirm({
-                    ruangNama: dupRes.ruang_nama || userRuang?.nama || userUnitNama || '',
+                    ruangNama: dupRes.ruang_nama || editingReq?.ruang_nama || userRuang?.nama || userUnitNama || '',
                     duplicates: dupRes.duplicates,
                     payload,
                     effectiveRuangId,
@@ -699,13 +735,14 @@ export default function PermintaanUnit() {
     const selectedOutOfStockItems = useMemo(() => {
         return formItems
             .map(it => barangList.find(b => String(b.id) === String(it.barang_id)))
-            .filter(b => b && Number(b.stok_saat_ini || 0) <= 0);
+            .filter(b => isBarangStokHabis(b));
     }, [formItems, barangList]);
 
     const { ruangNama: liveDupRuangNama, duplicates: liveCreateDuplicates } = useConcurrentPermintaanCheck({
         isOpen: showCreateModal,
-        ruangId: formRuangId || userRuang?.id || '',
+        ruangId: formRuangId || editingReq?.ruang || userRuang?.id || '',
         formItems,
+        excludePermintaanId: editingReq?.id || null,
     });
 
     return (
@@ -923,6 +960,18 @@ export default function PermintaanUnit() {
                                                                 <Eye size={15} />
                                                             </button>
 
+                                                            {/* Edit Permintaan (selama Draft / Menunggu Persetujuan) */}
+                                                            {req.can_edit && (
+                                                                <button
+                                                                    type="button"
+                                                                    className="pu-action-btn edit"
+                                                                    onClick={() => handleOpenEditModal(req)}
+                                                                    title="Edit Permintaan"
+                                                                >
+                                                                    <Pencil size={15} />
+                                                                </button>
+                                                            )}
+
                                                             {/* Cetak SPB */}
                                                             <button
                                                                 type="button"
@@ -1046,19 +1095,28 @@ export default function PermintaanUnit() {
             </div>
 
             {/* ══════════════════════════════════════════════════════════════════════ */}
-            {/* MODAL 1: BUAT PERMINTAAN BARANG BARU */}
+            {/* MODAL 1: BUAT / EDIT PERMINTAAN BARANG */}
             {/* ══════════════════════════════════════════════════════════════════════ */}
             {showCreateModal && createPortal(
-                <div className="pu-modal-overlay" onClick={() => !saving && setShowCreateModal(false)}>
+                <div className="pu-modal-overlay" onClick={() => { if (!saving) { setShowCreateModal(false); setEditingReq(null); } }}>
                     <div className="pu-modal" style={{ maxWidth: '860px' }} onClick={e => e.stopPropagation()}>
                         <div className="pu-modal-header">
                             <div>
-                                <h3 className="pu-modal-title">Buat Permintaan Barang Baru</h3>
+                                <h3 className="pu-modal-title">
+                                    {editingReq ? `Edit Permintaan: ${editingReq.nomor}` : 'Buat Permintaan Barang Baru'}
+                                </h3>
                                 <p className="pu-modal-subtitle">
-                                    Ajukan barang operasional ruangan ke gudang logistik RS Siaga
+                                    {editingReq
+                                        ? 'Perbarui daftar barang atau catatan permohonan selama masih menunggu persetujuan'
+                                        : 'Ajukan barang operasional ruangan ke gudang logistik RS Siaga'}
                                 </p>
                             </div>
-                            <button type="button" className="pu-modal-close" onClick={() => setShowCreateModal(false)} aria-label="Tutup modal">
+                            <button
+                                type="button"
+                                className="pu-modal-close"
+                                onClick={() => { if (!saving) { setShowCreateModal(false); setEditingReq(null); } }}
+                                aria-label="Tutup modal"
+                            >
                                 <X size={16} />
                             </button>
                         </div>
@@ -1074,9 +1132,11 @@ export default function PermintaanUnit() {
                                             <Building2 size={15} style={{ color: '#8792a2', flexShrink: 0 }} />
                                             <div style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                                                 <span className="pu-locked-box-text">
-                                                    {userRuang?.nama || userUnitNama || (formRuangId ? (ruangList.find(r => String(r.id) === String(formRuangId))?.nama) : 'Memuat Unit Akun...')}
+                                                    {editingReq
+                                                        ? (editingReq.ruang_nama || ruangList.find(r => String(r.id) === String(formRuangId))?.nama || 'Ruangan Pemohon')
+                                                        : (userRuang?.nama || userUnitNama || (formRuangId ? (ruangList.find(r => String(r.id) === String(formRuangId))?.nama) : 'Memuat Unit Akun...'))}
                                                 </span>
-                                                {userRuang?.kode && (
+                                                {!editingReq && userRuang?.kode && (
                                                     <span className="pu-locked-box-code">
                                                         ({userRuang.kode})
                                                     </span>
@@ -1137,67 +1197,76 @@ export default function PermintaanUnit() {
                                     </div>
 
                                     <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                                        {formItems.map((item, idx) => (
-                                            <div key={idx} className="pu-item-row">
-                                                <div className="pu-item-select-wrap">
-                                                    <SearchableSelect
-                                                        options={barangOptions}
-                                                        value={item.barang_id ? String(item.barang_id) : ''}
-                                                        onChange={(val) => handleItemChange(idx, 'barang_id', val)}
-                                                        placeholder="-- Cari / Pilih Barang --"
-                                                        searchPlaceholder="Ketik nama atau kode barang..."
-                                                        emptyMessage="Barang tidak ditemukan"
-                                                        minDropdownWidth={260}
-                                                        maxDropdownWidth={600}
-                                                    />
+                                        {formItems.map((item, idx) => {
+                                            const selectedBarang = barangList.find(b => String(b.id) === String(item.barang_id));
+                                            const isRowHabis = isBarangStokHabis(selectedBarang);
+                                            return (
+                                                <div key={idx} className="pu-item-row">
+                                                    <div className="pu-item-select-wrap">
+                                                        <SearchableSelect
+                                                            options={barangOptions}
+                                                            value={item.barang_id ? String(item.barang_id) : ''}
+                                                            onChange={(val) => handleItemChange(idx, 'barang_id', val)}
+                                                            placeholder="-- Cari / Pilih Barang --"
+                                                            searchPlaceholder="Ketik nama atau kode barang..."
+                                                            emptyMessage="Barang tidak ditemukan"
+                                                            minDropdownWidth={260}
+                                                            maxDropdownWidth={600}
+                                                        />
+                                                        {isRowHabis && (
+                                                            <div className="pu-item-habis-note">
+                                                                Stok habis di gudang (tetap dapat diajukan)
+                                                            </div>
+                                                        )}
+                                                    </div>
+
+                                                    <div className="pu-item-inputs-wrap">
+                                                        <input
+                                                            type="number"
+                                                            min="1"
+                                                            step="any"
+                                                            className="pu-input-qty"
+                                                            placeholder="Qty"
+                                                            value={item.qty}
+                                                            onChange={e => handleItemChange(idx, 'qty', e.target.value)}
+                                                            required
+                                                        />
+
+                                                        <input
+                                                            type="text"
+                                                            readOnly
+                                                            className="pu-input-satuan"
+                                                            value={item.satuan}
+                                                        />
+
+                                                        <input
+                                                            type="text"
+                                                            className="pu-input-keterangan"
+                                                            placeholder="Ket. spesifikasi (opsional)..."
+                                                            value={item.keterangan}
+                                                            onChange={e => handleItemChange(idx, 'keterangan', e.target.value)}
+                                                        />
+
+                                                        <button
+                                                            type="button"
+                                                            className="pu-btn-del-item"
+                                                            onClick={() => handleRemoveItemRow(idx)}
+                                                            disabled={formItems.length === 1}
+                                                            title="Hapus baris"
+                                                        >
+                                                            <X size={14} />
+                                                        </button>
+                                                    </div>
                                                 </div>
-
-                                                <div className="pu-item-inputs-wrap">
-                                                    <input
-                                                        type="number"
-                                                        min="1"
-                                                        step="any"
-                                                        className="pu-input-qty"
-                                                        placeholder="Qty"
-                                                        value={item.qty}
-                                                        onChange={e => handleItemChange(idx, 'qty', e.target.value)}
-                                                        required
-                                                    />
-
-                                                    <input
-                                                        type="text"
-                                                        readOnly
-                                                        className="pu-input-satuan"
-                                                        value={item.satuan}
-                                                    />
-
-                                                    <input
-                                                        type="text"
-                                                        className="pu-input-keterangan"
-                                                        placeholder="Ket. spesifikasi (opsional)..."
-                                                        value={item.keterangan}
-                                                        onChange={e => handleItemChange(idx, 'keterangan', e.target.value)}
-                                                    />
-
-                                                    <button
-                                                        type="button"
-                                                        className="pu-btn-del-item"
-                                                        onClick={() => handleRemoveItemRow(idx)}
-                                                        disabled={formItems.length === 1}
-                                                        title="Hapus baris"
-                                                    >
-                                                        <X size={14} />
-                                                    </button>
-                                                </div>
-                                            </div>
-                                        ))}
+                                            );
+                                        })}
                                     </div>
 
                                     {selectedOutOfStockItems.length > 0 && (
                                         <div className="pu-alert-banner warning" style={{ marginTop: '10px' }}>
                                             <AlertCircle size={16} color="#f59e0b" style={{ flexShrink: 0 }} />
                                             <span>
-                                                {selectedOutOfStockItems.length} barang yang dipilih sedang kosong di gudang (<strong>{selectedOutOfStockItems.map(b => b.nama).slice(0, 3).join(', ')}</strong>). Permohonan tetap dapat diajukan dan item tersebut akan masuk status <strong>Sedang Diajukan (Antrean Pengadaan)</strong> hingga stok datang.
+                                                {selectedOutOfStockItems.length} barang yang dipilih stoknya sedang habis (<strong>{selectedOutOfStockItems.map(b => b.nama).slice(0, 3).join(', ')}</strong>). Permohonan tetap dapat diajukan dan item tersebut akan masuk status <strong>Sedang Diajukan (Antrean Pengadaan)</strong> hingga stok tersedia.
                                             </span>
                                         </div>
                                     )}
@@ -1206,7 +1275,7 @@ export default function PermintaanUnit() {
                                         <div style={{ marginTop: '10px' }}>
                                             <ConcurrentCreateWarningBanner
                                                 duplicates={liveCreateDuplicates}
-                                                ruangNama={liveDupRuangNama || userRuang?.nama || userUnitNama || ''}
+                                                ruangNama={liveDupRuangNama || editingReq?.ruang_nama || userRuang?.nama || userUnitNama || ''}
                                             />
                                         </div>
                                     )}
@@ -1214,11 +1283,17 @@ export default function PermintaanUnit() {
                             </div>
 
                             <div className="pu-modal-footer">
-                                <button type="button" className="pu-btn soft" onClick={() => setShowCreateModal(false)}>
+                                <button
+                                    type="button"
+                                    className="pu-btn soft"
+                                    onClick={() => { if (!saving) { setShowCreateModal(false); setEditingReq(null); } }}
+                                >
                                     Batal
                                 </button>
                                 <button type="submit" className="pu-btn primary" disabled={saving}>
-                                    {saving ? 'Mengirim Permintaan...' : 'Kirim Pengajuan Permintaan'}
+                                    {saving
+                                        ? (editingReq ? 'Menyimpan Perubahan...' : 'Mengirim Permintaan...')
+                                        : (editingReq ? 'Simpan Perubahan' : 'Kirim Pengajuan Permintaan')}
                                 </button>
                             </div>
                         </form>
@@ -1418,6 +1493,16 @@ export default function PermintaanUnit() {
                             <button type="button" className="pu-btn soft" onClick={() => setShowDetailModal(false)}>
                                 Tutup
                             </button>
+
+                            {selectedReq.can_edit && (
+                                <button
+                                    type="button"
+                                    className="pu-btn soft"
+                                    onClick={() => handleOpenEditModal(selectedReq)}
+                                >
+                                    <Pencil size={15} /> Edit Permintaan
+                                </button>
+                            )}
 
                             {selectedReq.can_cancel && (
                                 <button

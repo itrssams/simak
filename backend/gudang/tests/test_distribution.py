@@ -1039,6 +1039,180 @@ class DistributionTestCase(TestCase):
         Pengeluaran.objects.filter(ruang=self.ruang).delete()
         Permintaan.objects.filter(id=req.id).delete()
 
+    def test_edit_permintaan_menunggu_and_restrictions(self):
+        from django.core.exceptions import PermissionDenied as DjangoPermissionDenied
+
+        unit_poli, _ = Unit.objects.get_or_create(
+            nama='Poli Anak Test Edit',
+            defaults={'kategori': 'unit', 'is_active': True},
+        )
+        unit_lain, _ = Unit.objects.get_or_create(
+            nama='Unit Farmasi Lain Edit',
+            defaults={'kategori': 'unit', 'is_active': True},
+        )
+        ruang_poli, _ = Ruang.objects.get_or_create(
+            kode='R-POLI-EDIT-TST',
+            defaults={'nama': 'POLI ANAK EDIT TEST', 'unit': unit_poli},
+        )
+        if ruang_poli.unit_id != unit_poli.id:
+            ruang_poli.unit = unit_poli
+            ruang_poli.save(update_fields=['unit'])
+
+        ruang_lain, _ = Ruang.objects.get_or_create(
+            kode='R-LAIN-EDIT-TST',
+            defaults={'nama': 'FARMASI LAIN EDIT', 'unit': unit_lain},
+        )
+        if ruang_lain.unit_id != unit_lain.id:
+            ruang_lain.unit = unit_lain
+            ruang_lain.save(update_fields=['unit'])
+
+        creator, _ = User.objects.get_or_create(username='pemohon_edit_a', defaults={'role': 'karyawan', 'unit': unit_poli})
+        creator.unit = unit_poli
+        creator.save(update_fields=['unit'])
+
+        teammate, _ = User.objects.get_or_create(username='pemohon_edit_b', defaults={'role': 'karyawan', 'unit': unit_poli})
+        teammate.unit = unit_poli
+        teammate.save(update_fields=['unit'])
+
+        outsider, _ = User.objects.get_or_create(username='outsider_edit_u', defaults={'role': 'karyawan', 'unit': unit_lain})
+        outsider.unit = unit_lain
+        outsider.save(update_fields=['unit'])
+
+        approver, _ = User.objects.get_or_create(
+            username='approver_edit_tst',
+            defaults={'role': 'koordinator', 'is_logistik': True},
+        )
+        approver.role = 'koordinator'
+        approver.is_logistik = True
+        approver.save(update_fields=['role', 'is_logistik'])
+
+        barang_kedua, _ = Barang.objects.get_or_create(
+            kode='B1-DIST-02',
+            defaults={
+                'nama': 'SPIDOL TEST EDIT',
+                'golongan': self.gol,
+                'satuan_dasar': self.sat_pcs,
+                'merk': 'SNOWMAN',
+            },
+        )
+
+        default_gudang = Gudang.get_default()
+        StockService.record_in(
+            barang=self.barang, gudang=default_gudang, qty=Decimal('25'), harga_unit=Decimal('3000'),
+            sumber_tipe='INIT', sumber_id='ED1', sumber_nomor='INIT-ED1', user=self.user_gudang,
+        )
+
+        client = APIClient()
+        client.force_authenticate(user=creator)
+
+        # 1. Buat permintaan baru -> status MENUNGGU, can_edit=True
+        res_create = client.post(
+            '/api/gudang/permintaan/',
+            {
+                'ruang': ruang_poli.id,
+                'catatan': 'Kebutuhan awal',
+                'auto_submit': True,
+                'items': [{'barang': self.barang.id, 'qty_minta': 5, 'satuan': self.sat_pcs.kode, 'keterangan': 'Hitam'}],
+            },
+            format='json',
+        )
+        self.assertEqual(res_create.status_code, 201, res_create.content)
+        self.assertEqual(res_create.data['status'], Permintaan.STATUS_MENUNGGU)
+        self.assertTrue(res_create.data['can_edit'])
+        req_id = res_create.data['id']
+        nomor_awal = res_create.data['nomor']
+
+        # 2. Pembuat edit permintaan (ubah catatan & ganti/tambah item) -> 200 OK
+        res_put = client.put(
+            f'/api/gudang/permintaan/{req_id}/',
+            {
+                'ruang': ruang_poli.id,
+                'catatan': 'Revisi kebutuhan ruang',
+                'items': [
+                    {'barang': self.barang.id, 'qty_minta': 8, 'satuan': self.sat_pcs.kode, 'keterangan': 'Biru'},
+                    {'barang': barang_kedua.id, 'qty_minta': 3, 'satuan': self.sat_pcs.kode, 'keterangan': 'Baru tambah'},
+                ],
+            },
+            format='json',
+        )
+        self.assertEqual(res_put.status_code, 200, res_put.content)
+        self.assertEqual(res_put.data['nomor'], nomor_awal)
+        self.assertEqual(res_put.data['status'], Permintaan.STATUS_MENUNGGU)
+        self.assertEqual(res_put.data['catatan'], 'Revisi kebutuhan ruang')
+        self.assertEqual(len(res_put.data['items']), 2)
+        self.assertEqual(float(res_put.data['items'][0]['qty_minta']), 8.0)
+
+        # 3. Rekan satu unit juga boleh edit selama masih MENUNGGU
+        client.force_authenticate(user=teammate)
+        res_patch = client.patch(
+            f'/api/gudang/permintaan/{req_id}/',
+            {
+                'items': [{'barang': self.barang.id, 'qty_minta': 4, 'satuan': self.sat_pcs.kode, 'keterangan': 'Sesuai rekan'}],
+            },
+            format='json',
+        )
+        self.assertEqual(res_patch.status_code, 200, res_patch.content)
+        self.assertEqual(len(res_patch.data['items']), 1)
+        self.assertEqual(float(res_patch.data['items'][0]['qty_minta']), 4.0)
+
+        # Unit non-logistik tidak boleh mengganti ruang ke unit lain
+        res_spoof_ruang = client.put(
+            f'/api/gudang/permintaan/{req_id}/',
+            {
+                'ruang': ruang_lain.id,
+                'catatan': 'Coba pindah unit',
+                'items': [{'barang': self.barang.id, 'qty_minta': 4, 'satuan': self.sat_pcs.kode}],
+            },
+            format='json',
+        )
+        self.assertEqual(res_spoof_ruang.status_code, 403)
+
+        # Validasi items kosong & qty <= 0
+        res_empty = client.put(
+            f'/api/gudang/permintaan/{req_id}/',
+            {'catatan': 'Kosong', 'items': []},
+            format='json',
+        )
+        self.assertEqual(res_empty.status_code, 400)
+
+        res_zero = client.put(
+            f'/api/gudang/permintaan/{req_id}/',
+            {'items': [{'barang': self.barang.id, 'qty_minta': 0}]},
+            format='json',
+        )
+        self.assertEqual(res_zero.status_code, 400)
+
+        # 4. User unit lain ditolak
+        req_obj = Permintaan.objects.get(pk=req_id)
+        self.assertFalse(DistributionService.can_user_edit_permintaan(outsider, req_obj))
+        with self.assertRaises(DjangoPermissionDenied):
+            DistributionService.update_permintaan(
+                req_obj,
+                user=outsider,
+                items_data=[{'barang': self.barang.id, 'qty_minta': 1}],
+            )
+
+        # 5. Setelah disetujui -> can_edit=False & edit ditolak 400
+        req_obj = DistributionService.approve_permintaan(req_obj, user=approver)
+        self.assertEqual(req_obj.status, Permintaan.STATUS_DISETUJUI)
+
+        client.force_authenticate(user=creator)
+        res_detail_after = client.get(f'/api/gudang/permintaan/{req_id}/')
+        self.assertEqual(res_detail_after.status_code, 200)
+        self.assertFalse(res_detail_after.data['can_edit'])
+
+        res_edit_after_acc = client.put(
+            f'/api/gudang/permintaan/{req_id}/',
+            {'items': [{'barang': self.barang.id, 'qty_minta': 9}]},
+            format='json',
+        )
+        self.assertEqual(res_edit_after_acc.status_code, 400)
+
+        # Cleanup
+        Permintaan.objects.filter(id=req_id).delete()
+        Ruang.objects.filter(id__in=[ruang_poli.id, ruang_lain.id]).delete()
+        barang_kedua.delete()
+
 
 class DistributionStatusFilterTests(SimpleTestCase):
     def test_apply_status_filter_expands_belum_selesai_alias(self):

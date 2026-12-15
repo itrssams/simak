@@ -87,6 +87,13 @@ class BarangViewSet(viewsets.ModelViewSet):
         'aman': lambda: Q(stok_qty__gt=Decimal('0.000')) & Q(stok_qty__gt=F('stok_minimum')),
     }
 
+    def get_serializer_context(self):
+        ctx = super().get_serializer_context()
+        hide_stok = str(self.request.query_params.get('hide_stok', '')).strip().lower() in ('1', 'true', 'yes')
+        if hide_stok:
+            ctx['hide_stok'] = True
+        return ctx
+
     def get_queryset(self):
         stok_subquery = (
             StokSaldo.objects.filter(barang_id=OuterRef('pk'))

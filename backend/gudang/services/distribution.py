@@ -1,8 +1,8 @@
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import List, Dict, Any, Optional
 from django.db import transaction
-from django.db.models import Sum
-from django.core.exceptions import ValidationError
+from django.db.models import Q, Sum
+from django.core.exceptions import PermissionDenied, ValidationError
 from django.utils import timezone
 
 from gudang.models.master import Gudang, Barang, Ruang
@@ -148,6 +148,56 @@ class DistributionService:
         return list(grouped_by_barang.values())
 
     @classmethod
+    def _prepare_permintaan_items(cls, items_data: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        if not items_data or not isinstance(items_data, list):
+            raise ValidationError("Daftar barang permintaan tidak boleh kosong.")
+
+        prepared: List[Dict[str, Any]] = []
+        for item in items_data:
+            barang = item.get('barang')
+            if not barang:
+                raise ValidationError("Barang wajib dipilih untuk setiap baris permintaan.")
+            if isinstance(barang, (int, str)):
+                try:
+                    barang = Barang.objects.select_related('satuan_dasar').get(id=int(barang))
+                except (ValueError, TypeError, Barang.DoesNotExist):
+                    raise ValidationError("Barang yang dipilih tidak ditemukan.")
+
+            raw_qty = item.get('qty_minta') if item.get('qty_minta') is not None else item.get('qty')
+            try:
+                qty_minta = Decimal(str(raw_qty or 0))
+            except (InvalidOperation, ValueError, TypeError):
+                raise ValidationError(f"Format jumlah minta untuk '{barang.nama}' tidak valid.")
+            if qty_minta <= Decimal('0'):
+                raise ValidationError(f"Jumlah minta untuk '{barang.nama}' harus lebih dari 0.")
+
+            satuan = str(item.get('satuan') or (barang.satuan_dasar.kode if barang.satuan_dasar else 'PCS')).strip()[:20]
+            prepared.append({
+                'barang': barang,
+                'qty_minta': qty_minta,
+                'satuan': satuan,
+                'legacy_out_id': item.get('legacy_out_id') or None,
+                'keterangan': str(item.get('keterangan') or '').strip()[:255],
+            })
+        return prepared
+
+    @classmethod
+    def _replace_permintaan_items(cls, permintaan: Permintaan, prepared_items: List[Dict[str, Any]]) -> None:
+        permintaan.items.all().delete()
+        for spec in prepared_items:
+            PermintaanItem.objects.create(
+                permintaan=permintaan,
+                barang=spec['barang'],
+                qty_minta=spec['qty_minta'],
+                satuan=spec['satuan'],
+                qty_disetujui=Decimal('0.000'),
+                qty_dikeluarkan=Decimal('0.000'),
+                status=PermintaanItem.STATUS_MENUNGGU,
+                legacy_out_id=spec['legacy_out_id'],
+                keterangan=spec['keterangan'],
+            )
+
+    @classmethod
     @transaction.atomic
     def create_permintaan(
         cls,
@@ -163,8 +213,7 @@ class DistributionService:
         Membuat permohonan amprahan/barang dari unit ruangan.
         Jika auto_submit=True, status langsung MENUNGGU (siap direview gudang).
         """
-        if not items_data:
-            raise ValidationError("Daftar barang permintaan tidak boleh kosong.")
+        prepared_items = cls._prepare_permintaan_items(items_data)
 
         if isinstance(ruang, (int, str)):
             ruang = Ruang.objects.get(id=ruang)
@@ -184,28 +233,81 @@ class DistributionService:
             created_by=user
         )
 
-        for item in items_data:
-            barang = item['barang']
-            if isinstance(barang, (int, str)):
-                barang = Barang.objects.get(id=barang)
+        cls._replace_permintaan_items(permintaan, prepared_items)
+        return permintaan
 
-            qty_minta = Decimal(str(item.get('qty_minta') or item.get('qty') or 0))
-            if qty_minta <= Decimal('0'):
-                raise ValidationError(f"Jumlah minta untuk '{barang.nama}' harus lebih dari 0.")
-
-            satuan = item.get('satuan') or (barang.satuan_dasar.kode if barang.satuan_dasar else 'PCS')
-
-            PermintaanItem.objects.create(
-                permintaan=permintaan,
-                barang=barang,
-                qty_minta=qty_minta,
-                satuan=satuan,
-                qty_disetujui=Decimal('0.000'),
-                qty_dikeluarkan=Decimal('0.000'),
-                status=PermintaanItem.STATUS_MENUNGGU,
-                legacy_out_id=item.get('legacy_out_id') or None,
-                keterangan=str(item.get('keterangan') or '').strip()
+    @classmethod
+    @transaction.atomic
+    def update_permintaan(
+        cls,
+        permintaan: Permintaan,
+        user: Any,
+        items_data: Optional[List[Dict[str, Any]]] = None,
+        tanggal: Optional[Any] = None,
+        catatan: Optional[str] = None,
+        ruang: Any = None,
+    ) -> Permintaan:
+        """
+        Memperbarui permohonan amprahan selama masih berstatus DRAFT atau MENUNGGU (belum diproses/disetujui).
+        """
+        permintaan = Permintaan.objects.select_for_update().get(pk=permintaan.pk)
+        if permintaan.status not in (Permintaan.STATUS_DRAFT, Permintaan.STATUS_MENUNGGU):
+            raise ValidationError(
+                f"Permintaan {permintaan.nomor} tidak dapat diedit karena sudah berstatus {permintaan.get_status_display()}."
             )
+
+        if not (cls._is_logistik_staff_or_admin(user) or cls._user_matches_permintaan_unit(user, permintaan)):
+            raise PermissionDenied("Anda tidak berwenang mengedit permintaan unit ini.")
+
+        if permintaan.pengeluaran_list.exists():
+            raise ValidationError("Permintaan sudah memiliki dokumen pengeluaran (BPPB) terkait sehingga tidak dapat diedit.")
+
+        if (
+            permintaan.items.exclude(status=PermintaanItem.STATUS_MENUNGGU).exists()
+            or permintaan.items.filter(Q(qty_disetujui__gt=0) | Q(qty_dikeluarkan__gt=0)).exists()
+        ):
+            raise ValidationError("Sebagian item pada permintaan ini sudah diproses sehingga tidak dapat diedit.")
+
+        prepared_items = cls._prepare_permintaan_items(items_data) if items_data is not None else None
+
+        update_fields = ['updated_at']
+        if ruang is not None and str(ruang).strip() != '':
+            if isinstance(ruang, (int, str)):
+                try:
+                    target_ruang = Ruang.objects.select_related('unit').get(id=int(ruang))
+                except (ValueError, TypeError, Ruang.DoesNotExist):
+                    raise ValidationError("Ruangan pemohon tidak ditemukan.")
+            else:
+                target_ruang = ruang
+
+            if target_ruang.id != permintaan.ruang_id and not cls._is_logistik_staff_or_admin(user):
+                user_unit = getattr(user, 'unit', None)
+                matches_target = bool(
+                    user_unit and (
+                        target_ruang.unit_id == user_unit.id
+                        or (target_ruang.nama or '').strip().lower() == (user_unit.nama or '').strip().lower()
+                    )
+                )
+                if not matches_target:
+                    raise PermissionDenied("Unit/ruangan pemohon tidak sesuai dengan unit akun Anda.")
+
+            if target_ruang.id != permintaan.ruang_id:
+                permintaan.ruang = target_ruang
+                permintaan.ruang_nama = target_ruang.nama
+                update_fields.extend(['ruang', 'ruang_nama'])
+
+        if tanggal is not None and str(tanggal).strip() != '':
+            permintaan.tanggal = tanggal
+            update_fields.append('tanggal')
+
+        if catatan is not None:
+            permintaan.catatan = str(catatan)
+            update_fields.append('catatan')
+
+        permintaan.save(update_fields=update_fields)
+
+        if prepared_items is not None:
+            cls._replace_permintaan_items(permintaan, prepared_items)
 
         return permintaan
 
@@ -817,25 +919,22 @@ class DistributionService:
         return permintaan
 
     @classmethod
-    def can_user_cancel_permintaan(cls, user: Any, permintaan: Permintaan) -> bool:
+    def _is_logistik_staff_or_admin(cls, user: Any) -> bool:
         if not user or not getattr(user, 'is_authenticated', False):
             return False
-        if permintaan.status not in (
-            Permintaan.STATUS_DRAFT,
-            Permintaan.STATUS_MENUNGGU,
-            Permintaan.STATUS_DISETUJUI,
-            Permintaan.STATUS_PROSES_SEBAGIAN,
-        ):
-            return False
         role = getattr(user, 'role', '')
-        if (
+        return bool(
             user.is_superuser
             or getattr(user, 'username', '') == 'super'
             or getattr(user, 'is_logistik', False)
             or role in ('direktur', 'wakil_direktur', 'superadmin')
-        ):
-            return True
-        if permintaan.created_by_id == user.id:
+        )
+
+    @classmethod
+    def _user_matches_permintaan_unit(cls, user: Any, permintaan: Permintaan) -> bool:
+        if not user or not getattr(user, 'is_authenticated', False):
+            return False
+        if permintaan.created_by_id == getattr(user, 'id', None):
             return True
         user_unit = getattr(user, 'unit', None)
         if user_unit:
@@ -846,6 +945,34 @@ class DistributionService:
             if unit_name and ruang_name == unit_name:
                 return True
         return False
+
+    @classmethod
+    def can_user_edit_permintaan(cls, user: Any, permintaan: Permintaan) -> bool:
+        if not user or not getattr(user, 'is_authenticated', False):
+            return False
+        if permintaan.status not in (Permintaan.STATUS_DRAFT, Permintaan.STATUS_MENUNGGU):
+            return False
+        if any(True for _ in permintaan.pengeluaran_list.all()):
+            return False
+        for pi in permintaan.items.all():
+            if pi.status != PermintaanItem.STATUS_MENUNGGU:
+                return False
+            if (pi.qty_disetujui or Decimal('0')) > Decimal('0') or (pi.qty_dikeluarkan or Decimal('0')) > Decimal('0'):
+                return False
+        return cls._is_logistik_staff_or_admin(user) or cls._user_matches_permintaan_unit(user, permintaan)
+
+    @classmethod
+    def can_user_cancel_permintaan(cls, user: Any, permintaan: Permintaan) -> bool:
+        if not user or not getattr(user, 'is_authenticated', False):
+            return False
+        if permintaan.status not in (
+            Permintaan.STATUS_DRAFT,
+            Permintaan.STATUS_MENUNGGU,
+            Permintaan.STATUS_DISETUJUI,
+            Permintaan.STATUS_PROSES_SEBAGIAN,
+        ):
+            return False
+        return cls._is_logistik_staff_or_admin(user) or cls._user_matches_permintaan_unit(user, permintaan)
 
     @classmethod
     def can_user_cancel_pengeluaran(cls, user: Any, pengeluaran: Pengeluaran) -> bool:

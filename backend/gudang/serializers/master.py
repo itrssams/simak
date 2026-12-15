@@ -57,6 +57,7 @@ class BarangSerializer(serializers.ModelSerializer):
     stok_saat_ini = serializers.SerializerMethodField()
     nilai_rata_rata = serializers.SerializerMethodField()
     is_stok_rendah = serializers.SerializerMethodField()
+    is_stok_habis = serializers.SerializerMethodField()
 
     class Meta:
         model = Barang
@@ -65,7 +66,7 @@ class BarangSerializer(serializers.ModelSerializer):
             'satuan_dasar', 'satuan_dasar_id', 'satuan_dasar_kode',
             'merk', 'stok_minimum', 'stok_maksimum', 'lead_time_hari',
             'is_active', 'legacy_id_brg', 'kemasan_list',
-            'stok_saat_ini', 'nilai_rata_rata', 'is_stok_rendah',
+            'stok_saat_ini', 'nilai_rata_rata', 'is_stok_rendah', 'is_stok_habis',
             'created_at', 'updated_at'
         ]
 
@@ -88,6 +89,16 @@ class BarangSerializer(serializers.ModelSerializer):
         stok = self.get_stok_saat_ini(obj)
         min_stok = float(obj.stok_minimum or 0)
         return min_stok > 0 and stok <= min_stok
+
+    def get_is_stok_habis(self, obj):
+        return self.get_stok_saat_ini(obj) <= 0
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        if self.context.get('hide_stok'):
+            for key in ('stok_saat_ini', 'nilai_rata_rata', 'is_stok_rendah'):
+                data.pop(key, None)
+        return data
 
     def validate(self, attrs):
         # Support either satuan_dasar_id or satuan_dasar_kode (auto-create if new)

@@ -242,4 +242,27 @@ class BarangStockFilterTestCase(TestCase):
         kodes_aman, _ = self._fetch_kodes(status_stok='aman')
         self.assertEqual(kodes_aman, {'BF-0005', 'BF-0006'})
 
+    def test_hide_stok_omits_numeric_stock_keeps_habis_flag(self):
+        res_std = self.client.get('/api/gudang/barang/', {'golongan': self.gol.id})
+        self.assertEqual(res_std.status_code, status.HTTP_200_OK)
+        rows_std = {r['kode']: r for r in res_std.data.get('results', res_std.data)}
+        self.assertIn('stok_saat_ini', rows_std['BF-0005'])
+        self.assertEqual(rows_std['BF-0005']['stok_saat_ini'], 15.0)
+        self.assertFalse(rows_std['BF-0005']['is_stok_habis'])
+        self.assertTrue(rows_std['BF-0002']['is_stok_habis'])
+
+        res_hidden = self.client.get('/api/gudang/barang/', {'golongan': self.gol.id, 'hide_stok': '1'})
+        self.assertEqual(res_hidden.status_code, status.HTTP_200_OK)
+        rows_hidden = {r['kode']: r for r in res_hidden.data.get('results', res_hidden.data)}
+        for kode, row in rows_hidden.items():
+            self.assertNotIn('stok_saat_ini', row, f'{kode} leaked stok_saat_ini')
+            self.assertNotIn('nilai_rata_rata', row, f'{kode} leaked nilai_rata_rata')
+            self.assertNotIn('is_stok_rendah', row, f'{kode} leaked is_stok_rendah')
+            self.assertIn('is_stok_habis', row)
+
+        self.assertTrue(rows_hidden['BF-0001']['is_stok_habis'])
+        self.assertTrue(rows_hidden['BF-0002']['is_stok_habis'])
+        self.assertFalse(rows_hidden['BF-0003']['is_stok_habis'])
+        self.assertFalse(rows_hidden['BF-0005']['is_stok_habis'])
+
 
