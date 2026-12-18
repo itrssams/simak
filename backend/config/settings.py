@@ -62,6 +62,7 @@ if not SECRET_KEY:
 PUBLIC_DOMAIN = os.getenv('PUBLIC_DOMAIN', 'simak.rssiaga.id')
 PUBLIC_SCHEME = os.getenv('PUBLIC_SCHEME', 'https')
 PUBLIC_BASE_URL = os.getenv('PUBLIC_BASE_URL', f'{PUBLIC_SCHEME}://{PUBLIC_DOMAIN}').rstrip('/')
+ASET_QR_BASE_URL = os.getenv('ASET_QR_BASE_URL', 'https://simak.rssiaga.id').rstrip('/')
 
 ALLOWED_HOSTS = env_list(
     'ALLOWED_HOSTS',

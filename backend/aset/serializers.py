@@ -235,6 +235,46 @@ class AsetRiwayatSerializer(serializers.ModelSerializer):
         return data
 
 
+class AsetQrLabelSerializer(serializers.ModelSerializer):
+    unit_nama = serializers.CharField(source='unit.nama', read_only=True)
+    ruangan_nama = serializers.CharField(source='ruangan.nama', read_only=True)
+    status_aset_label = serializers.CharField(source='get_status_aset_display', read_only=True)
+    qr_url = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Aset
+        fields = [
+            'id', 'kode_aset', 'qr_token', 'qr_url',
+            'deskripsi', 'merk', 'spesifikasi', 'nomor_seri',
+            'unit', 'unit_nama', 'ruangan', 'ruangan_nama', 'lokasi_teks',
+            'status_aset', 'status_aset_label', 'status_verifikasi',
+        ]
+
+    def get_qr_url(self, obj):
+        return obj.get_qr_url()
+
+
+def build_public_aset_qr_payload(aset):
+    """Data aman non-sensitif saat QR aset di-scan sebelum login SIMAK."""
+    return {
+        'hospital_name': 'RS Siaga Al-Munawwarah',
+        'kode_aset': aset.kode_aset,
+        'deskripsi': aset.deskripsi,
+        'merk': aset.merk or '',
+        'spesifikasi': aset.spesifikasi or '',
+        'jenis_nama': aset.jenis.nama if aset.jenis else '',
+        'kategori_nama': aset.jenis.kategori.nama if (aset.jenis and aset.jenis.kategori) else '',
+        'kategori_kode': aset.jenis.kategori.kode if (aset.jenis and aset.jenis.kategori) else '',
+        'unit_nama': aset.unit.nama if aset.unit else '',
+        'ruangan_nama': aset.ruangan.nama if aset.ruangan else '',
+        'lokasi_teks': aset.lokasi_teks or '',
+        'status_aset': aset.status_aset,
+        'status_aset_label': aset.get_status_aset_display(),
+        'status_verifikasi': aset.status_verifikasi,
+        'status_verifikasi_label': aset.get_status_verifikasi_display(),
+    }
+
+
 class AsetListSerializer(serializers.ModelSerializer):
     jenis_nama = serializers.CharField(source='jenis.nama', read_only=True)
     jenis_kode = serializers.CharField(source='jenis.kode', read_only=True)
@@ -255,11 +295,13 @@ class AsetListSerializer(serializers.ModelSerializer):
     status_garansi = serializers.SerializerMethodField()
     kondisi_pedoman = serializers.SerializerMethodField()
     penyusutan = serializers.SerializerMethodField()
+    qr_url = serializers.SerializerMethodField()
 
     class Meta:
         model = Aset
         fields = [
-            'id', 'kode_aset', 'deskripsi', 'merk', 'spesifikasi', 'nomor_seri', 'nomor_registrasi', 'perlu_kalibrasi',
+            'id', 'kode_aset', 'qr_token', 'qr_url',
+            'deskripsi', 'merk', 'spesifikasi', 'nomor_seri', 'nomor_registrasi', 'perlu_kalibrasi',
             'jenis', 'jenis_nama', 'jenis_kode', 'kategori_nama', 'kategori_kode',
             'unit', 'unit_nama', 'ruangan', 'ruangan_nama', 'lokasi_teks',
             'status_kelayakan', 'status_kelayakan_label', 'kondisi_pedoman',
@@ -289,6 +331,9 @@ class AsetListSerializer(serializers.ModelSerializer):
 
     def get_kondisi_pedoman(self, obj):
         return map_kelayakan_to_kondisi_pedoman(obj.status_kelayakan)
+
+    def get_qr_url(self, obj):
+        return obj.get_qr_url()
 
     def get_penyusutan(self, obj):
         request = self.context.get('request')
@@ -331,6 +376,7 @@ class AsetDetailSerializer(serializers.ModelSerializer):
     status_garansi = serializers.SerializerMethodField()
     kondisi_pedoman = serializers.SerializerMethodField()
     penyusutan = serializers.SerializerMethodField()
+    qr_url = serializers.SerializerMethodField()
     riwayat_list = AsetRiwayatSerializer(many=True, read_only=True)
     perbaikan_list = serializers.SerializerMethodField()
     dokumen_list = serializers.SerializerMethodField()
@@ -385,7 +431,8 @@ class AsetDetailSerializer(serializers.ModelSerializer):
     class Meta:
         model = Aset
         fields = [
-            'id', 'kode_aset', 'deskripsi', 'merk', 'spesifikasi', 'nomor_seri', 'nomor_registrasi', 'perlu_kalibrasi',
+            'id', 'kode_aset', 'qr_token', 'qr_url',
+            'deskripsi', 'merk', 'spesifikasi', 'nomor_seri', 'nomor_registrasi', 'perlu_kalibrasi',
             'jenis', 'jenis_nama', 'jenis_kode', 'kategori_nama', 'kategori_kode',
             'unit', 'unit_nama', 'ruangan', 'ruangan_nama', 'lokasi_teks',
             'status_kelayakan', 'status_kelayakan_label', 'kondisi_pedoman',
@@ -411,6 +458,9 @@ class AsetDetailSerializer(serializers.ModelSerializer):
             return None
         target_date = self.context.get('penyusutan_target_date')
         return hitung_penyusutan_aset(obj, target_date=target_date)
+
+    def get_qr_url(self, obj):
+        return obj.get_qr_url()
 
     def to_representation(self, instance):
         data = super().to_representation(instance)

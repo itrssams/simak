@@ -1,13 +1,16 @@
 import { useState, useEffect } from 'react';
 import { useToastState } from '../context/ToastContext';
 import { useAuth } from '../context/AuthContext';
-import { useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { Eye, EyeOff, AlertCircle, User, LockKeyhole, Sun, Moon } from 'lucide-react';
+import { getSafeNextPath } from '../utils/safeRedirect';
 import './Login.css';
 
 export default function Login() {
     const { login } = useAuth();
     const navigate = useNavigate();
+    const location = useLocation();
+    const nextPath = getSafeNextPath(location.search);
 
     const [form, setForm] = useState({ username: '', password: '' });
     const [error, setError] = useToastState('error');
@@ -50,7 +53,7 @@ export default function Login() {
 
         try {
             await login(form.username, form.password);
-            navigate('/');
+            navigate(nextPath, { replace: true });
         } catch {
             setError('Username atau kata sandi tidak sesuai');
             setShake(true);

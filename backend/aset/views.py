@@ -10,6 +10,9 @@ from rest_framework.pagination import PageNumberPagination
 from rest_framework.decorators import action
 from rest_framework.exceptions import PermissionDenied
 from rest_framework.response import Response
+from rest_framework.views import APIView
+from rest_framework_simplejwt.authentication import JWTAuthentication
+from rest_framework_simplejwt.exceptions import AuthenticationFailed, InvalidToken
 
 from .models import (
     AsetKelompok, AsetKategori, AsetJenis, AsetRuangan,
@@ -22,6 +25,7 @@ from .serializers import (
     AsetPerbaikanSerializer, AsetPerbaikanFinishSerializer, AsetPerbaikanLogSerializer,
     AsetKelompokSerializer, AsetKategoriSerializer, AsetJenisSerializer,
     AsetRuanganSerializer, AsetRiwayatSerializer,
+    AsetQrLabelSerializer, build_public_aset_qr_payload,
     AsetListSerializer, AsetDetailSerializer, AsetInputSerializer,
     AsetKelayakanUpdateSerializer, AsetVerifikasiFinanceSerializer,
     AsetPengaturanSerializer, AsetTeknisiSerializer,
@@ -286,6 +290,14 @@ class AsetViewSet(viewsets.ModelViewSet):
         status_verif_list = _parse_csv_query_list(self.request, 'status_verifikasi')
         if status_verif_list:
             qs = qs.filter(status_verifikasi__in=status_verif_list)
+
+        ids_param = self.request.query_params.get('ids')
+        if ids_param is not None:
+            raw_ids = [tok.strip() for tok in ids_param.split(',') if tok.strip().isdigit()]
+            if raw_ids:
+                qs = qs.filter(id__in=[int(x) for x in raw_ids])
+            else:
+                qs = qs.none()
 
         return qs.order_by('kode_aset')
 
@@ -1037,6 +1049,109 @@ class AsetViewSet(viewsets.ModelViewSet):
             'matriks_risiko': matriks_risiko,
             'rekomendasi': rekomendasi,
         })
+
+    @action(detail=False, methods=['get'], url_path='qr-batch', permission_classes=[permissions.IsAuthenticated])
+    def qr_batch(self, request):
+        """Ambil daftar aset terverifikasi ringan beserta link QR permanen untuk cetak stiker massal."""
+        base_qs = self.get_queryset()
+        total_matching = base_qs.count()
+        verified_list = list(base_qs.filter(status_verifikasi='terverifikasi'))
+        return Response({
+            'count': len(verified_list),
+            'skipped_unverified': max(0, total_matching - len(verified_list)),
+            'results': AsetQrLabelSerializer(verified_list, many=True).data,
+        })
+
+
+class OptionalJWTAuthentication(JWTAuthentication):
+    """Izinkan token kedaluwarsa/tidak valid jatuh ke tamu agar halaman hybrid QR tetap bisa diakses publik."""
+
+    def authenticate(self, request):
+        try:
+            return super().authenticate(request)
+        except (AuthenticationFailed, InvalidToken):
+            return None
+
+
+class AsetQrLookupView(APIView):
+    """
+    Endpoint hybrid untuk scan QR dinamis aset (`https://simak.rssiaga.id/qr/a/<token>`).
+    - Tamu / belum login: hanya menerima identitas aman RS & lokasi unit tanpa data finansial/sensitif.
+    - User SIMAK yang login: menerima detail lengkap + izin aksi cepat sesuai unit/perannya.
+    """
+    authentication_classes = [OptionalJWTAuthentication]
+    permission_classes = [permissions.AllowAny]
+
+    def get(self, request, token):
+        clean_token = str(token or '').strip()
+        aset = (
+            Aset.objects
+            .select_related('jenis', 'jenis__kategori', 'unit', 'ruangan', 'kelompok')
+            .filter(qr_token=clean_token)
+            .first()
+        )
+        if not aset:
+            return Response({'detail': 'QR Code aset tidak ditemukan atau tidak valid.'}, status=status.HTTP_404_NOT_FOUND)
+
+        user = request.user
+        is_auth = bool(user and user.is_authenticated)
+
+        payload = {
+            'authenticated': is_auth,
+            'qr_token': aset.qr_token,
+            'qr_url': aset.get_qr_url(),
+            'public_info': build_public_aset_qr_payload(aset),
+            'detail': None,
+            'permissions': {
+                'can_view_detail': False,
+                'can_update_kelayakan': False,
+                'can_report_repair': False,
+                'is_financial_viewer': False,
+            },
+            'viewer': None,
+        }
+
+        if is_auth:
+            accessible_ids = get_aset_accessible_unit_ids(user)
+            has_unit_access = (accessible_ids is None) or (aset.unit_id in accessible_ids)
+            is_fin = is_financial_viewer(user)
+            can_repair_handler = can_handle_aset_perbaikan(user)
+            can_view_detail = bool(
+                has_unit_access or is_fin or can_repair_handler or is_aset_manager(user) or can_verify_aset(user)
+            )
+            is_verified = aset.status_verifikasi == 'terverifikasi'
+            can_update_kelayakan = bool(is_verified and has_unit_access)
+            can_report_repair = bool(is_verified and (has_unit_access or is_fin or can_repair_handler))
+
+            payload['viewer'] = {
+                'username': user.username,
+                'nama': user.get_full_name() or user.username,
+                'unit_nama': user.unit.nama if getattr(user, 'unit', None) else '',
+            }
+            payload['permissions'] = {
+                'can_view_detail': can_view_detail,
+                'can_update_kelayakan': can_update_kelayakan,
+                'can_report_repair': can_report_repair,
+                'is_financial_viewer': is_fin,
+            }
+            if can_view_detail:
+                full_aset = (
+                    Aset.objects
+                    .select_related('jenis', 'jenis__kategori', 'unit', 'ruangan', 'kelompok', 'verified_by', 'created_by')
+                    .prefetch_related(
+                        'riwayat_list__dilakukan_oleh',
+                        'perbaikan_list__pelapor',
+                        'perbaikan_list__log_list__dibuat_oleh',
+                        'dokumen_list__diunggah_oleh',
+                        'pemeliharaan_list__dibuat_oleh',
+                        'pemeliharaan_list__diselesaikan_oleh',
+                        'peminjaman_list__unit_peminjam',
+                    )
+                    .get(pk=aset.pk)
+                )
+                payload['detail'] = AsetDetailSerializer(full_aset, context={'request': request}).data
+
+        return Response(payload)
 
 
 

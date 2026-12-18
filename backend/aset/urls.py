@@ -5,7 +5,7 @@ from .views import (
     AsetRuanganViewSet, AsetViewSet, AsetPerbaikanViewSet,
     AsetTeknisiViewSet, AsetDokumenViewSet, AsetPemeliharaanViewSet,
     AsetMutasiViewSet, AsetPeminjamanViewSet,
-    AsetPenghapusanViewSet,
+    AsetPenghapusanViewSet, AsetQrLookupView,
 )
 
 router = DefaultRouter()
@@ -23,6 +23,7 @@ router.register(r'penghapusan', AsetPenghapusanViewSet, basename='aset-penghapus
 router.register(r'aset', AsetViewSet, basename='aset-master')
 
 urlpatterns = [
+    path('qr/<str:token>/', AsetQrLookupView.as_view(), name='aset-qr-lookup'),
     path('', include(router.urls)),
 ]
 

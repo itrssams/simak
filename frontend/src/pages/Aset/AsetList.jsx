@@ -92,6 +92,9 @@ export default function AsetList() {
     const [perbaikanTarget, setPerbaikanTarget] = useState(null);
     const [detailTargetId, setDetailTargetId] = useState(null);
     const [qrTarget, setQrTarget] = useState(null);
+    const [selectedQrIds, setSelectedQrIds] = useState([]);
+    const [qrBatchPayload, setQrBatchPayload] = useState(null);
+    const [loadingQrBatch, setLoadingQrBatch] = useState(false);
     const [rejectTarget, setRejectTarget] = useState(null);
     const [rejectReason, setRejectReason] = useState('');
     const [verifyTarget, setVerifyTarget] = useState(null);
@@ -135,20 +138,26 @@ export default function AsetList() {
         }
     };
 
+    const buildFilterParams = () => {
+        const params = {};
+        if (search) params.q = search;
+        if (selectedUnit) params.unit_id = selectedUnit;
+        if (selectedRuangan) params.ruangan_id = selectedRuangan;
+        if (selectedKategori) params.kategori_kode = selectedKategori;
+        if (selectedKelayakan.length > 0) params.status_kelayakan = selectedKelayakan.join(',');
+        if (selectedStatusData.length > 0) params.status_data = selectedStatusData.join(',');
+        if (selectedVerifikasi.length > 0) params.status_verifikasi = selectedVerifikasi.join(',');
+        return params;
+    };
+
     const loadAssets = async () => {
         setLoading(true);
         try {
             const params = {
+                ...buildFilterParams(),
                 page,
                 page_size: pageSize,
             };
-            if (search) params.q = search;
-            if (selectedUnit) params.unit_id = selectedUnit;
-            if (selectedRuangan) params.ruangan_id = selectedRuangan;
-            if (selectedKategori) params.kategori_kode = selectedKategori;
-            if (selectedKelayakan.length > 0) params.status_kelayakan = selectedKelayakan.join(',');
-            if (selectedStatusData.length > 0) params.status_data = selectedStatusData.join(',');
-            if (selectedVerifikasi.length > 0) params.status_verifikasi = selectedVerifikasi.join(',');
 
             const res = await api.get('/aset/aset/', { params });
             if (res.data && res.data.results) {
@@ -298,14 +307,9 @@ export default function AsetList() {
         try {
             toast.info('Menyiapkan seluruh data inventaris untuk diekspor...');
             const params = {
+                ...buildFilterParams(),
                 status_verifikasi: selectedVerifikasi.length > 0 ? selectedVerifikasi.join(',') : 'terverifikasi',
             };
-            if (search) params.q = search;
-            if (selectedUnit) params.unit_id = selectedUnit;
-            if (selectedRuangan) params.ruangan_id = selectedRuangan;
-            if (selectedKategori) params.kategori_kode = selectedKategori;
-            if (selectedKelayakan.length > 0) params.status_kelayakan = selectedKelayakan.join(',');
-            if (selectedStatusData.length > 0) params.status_data = selectedStatusData.join(',');
 
             const res = await api.get('/aset/aset/', { params });
             const allItems = res.data.results || (Array.isArray(res.data) ? res.data : []);
@@ -380,6 +384,51 @@ export default function AsetList() {
         ? ruanganList.filter(r => r.is_active !== false)
         : [];
 
+    const verifiedVisibleIds = assets
+        .filter((a) => a.status_verifikasi === 'terverifikasi')
+        .map((a) => a.id);
+
+    const allVisibleVerifiedSelected =
+        verifiedVisibleIds.length > 0 && verifiedVisibleIds.every((id) => selectedQrIds.includes(id));
+
+    const toggleQrSelect = (id) => {
+        setSelectedQrIds((prev) =>
+            prev.includes(id) ? prev.filter((itemId) => itemId !== id) : [...prev, id]
+        );
+    };
+
+    const toggleQrSelectPage = () => {
+        if (verifiedVisibleIds.length === 0) return;
+        if (allVisibleVerifiedSelected) {
+            setSelectedQrIds((prev) => prev.filter((id) => !verifiedVisibleIds.includes(id)));
+        } else {
+            setSelectedQrIds((prev) => Array.from(new Set([...prev, ...verifiedVisibleIds])));
+        }
+    };
+
+    const handleOpenBulkQr = async () => {
+        setLoadingQrBatch(true);
+        try {
+            const params = selectedQrIds.length > 0
+                ? { ids: selectedQrIds.join(',') }
+                : buildFilterParams();
+            const res = await api.get('/aset/aset/qr-batch/', { params });
+            const items = res.data?.results || [];
+            if (!items.length) {
+                toast.warning('Tidak ada aset terverifikasi yang cocok untuk dicetak QR.');
+                return;
+            }
+            setQrBatchPayload({
+                items,
+                skippedUnverified: res.data?.skipped_unverified || 0,
+            });
+        } catch {
+            toast.error('Gagal menyiapkan data cetak QR massal.');
+        } finally {
+            setLoadingQrBatch(false);
+        }
+    };
+
     return (
         <div className="aset-container">
             {/* Header */}
@@ -412,6 +461,34 @@ export default function AsetList() {
                             {unitRegOpen ? 'Pendaftaran Unit: Dibuka' : 'Pendaftaran Unit: Ditutup'}
                         </button>
                     )}
+                    {selectedQrIds.length > 0 && (
+                        <button
+                            type="button"
+                            className="btn-aset btn-aset-secondary"
+                            onClick={() => setSelectedQrIds([])}
+                            title="Kosongkan pilihan QR"
+                        >
+                            <X size={13} strokeWidth={1.75} /> Reset Pilihan ({selectedQrIds.length})
+                        </button>
+                    )}
+                    <button
+                        type="button"
+                        className="btn-aset btn-aset-secondary"
+                        onClick={handleOpenBulkQr}
+                        disabled={loadingQrBatch}
+                        title={
+                            selectedQrIds.length > 0
+                                ? `Cetak label QR untuk ${selectedQrIds.length} aset terpilih`
+                                : 'Cetak seluruh label QR aset terverifikasi sesuai filter aktif'
+                        }
+                    >
+                        <QrCode size={14} strokeWidth={1.75} />
+                        {loadingQrBatch
+                            ? 'Menyiapkan...'
+                            : selectedQrIds.length > 0
+                                ? `Cetak QR (${selectedQrIds.length})`
+                                : 'Cetak QR Massal'}
+                    </button>
                     <button type="button" className="btn-aset btn-aset-secondary" onClick={exportToExcel} title="Export ke Excel">
                         <Download size={14} strokeWidth={1.75} /> Export Excel
                     </button>
@@ -545,6 +622,16 @@ export default function AsetList() {
                 <table className="aset-table-stripe">
                     <thead>
                         <tr>
+                            <th style={{ width: '36px', textAlign: 'center' }}>
+                                <input
+                                    type="checkbox"
+                                    checked={allVisibleVerifiedSelected}
+                                    disabled={verifiedVisibleIds.length === 0}
+                                    onChange={toggleQrSelectPage}
+                                    title="Pilih semua aset terverifikasi di halaman ini untuk cetak QR massal"
+                                    aria-label="Pilih semua aset di halaman ini"
+                                />
+                            </th>
                             <th style={{ width: '40px' }}>No</th>
                             <th>Kode Aset</th>
                             <th>Deskripsi &amp; Spesifikasi</th>
@@ -559,19 +646,33 @@ export default function AsetList() {
                     <tbody>
                         {loading ? (
                             <tr>
-                                <td colSpan={isFinancialViewer ? 9 : 7} style={{ textAlign: 'center', padding: '30px' }} className="aset-cell-muted">
+                                <td colSpan={isFinancialViewer ? 10 : 8} style={{ textAlign: 'center', padding: '30px' }} className="aset-cell-muted">
                                     Memuat daftar aset...
                                 </td>
                             </tr>
                         ) : assets.length === 0 ? (
                             <tr>
-                                <td colSpan={isFinancialViewer ? 9 : 7} style={{ textAlign: 'center', padding: '30px' }} className="aset-cell-muted">
+                                <td colSpan={isFinancialViewer ? 10 : 8} style={{ textAlign: 'center', padding: '30px' }} className="aset-cell-muted">
                                     Tidak ada data aset yang cocok dengan filter pencarian.
                                 </td>
                             </tr>
                         ) : (
                             assets.map((item, index) => (
                                 <tr key={item.id}>
+                                    <td style={{ textAlign: 'center' }}>
+                                        <input
+                                            type="checkbox"
+                                            checked={selectedQrIds.includes(item.id)}
+                                            disabled={item.status_verifikasi !== 'terverifikasi'}
+                                            onChange={() => toggleQrSelect(item.id)}
+                                            title={
+                                                item.status_verifikasi === 'terverifikasi'
+                                                    ? 'Pilih untuk cetak QR massal'
+                                                    : 'Hanya aset terverifikasi yang dapat dicetak label QR'
+                                            }
+                                            aria-label={`Pilih ${item.kode_aset}`}
+                                        />
+                                    </td>
                                     <td className="aset-num-cell aset-cell-muted" style={{ fontSize: '12px' }}>
                                         {(page - 1) * pageSize + index + 1}
                                     </td>
@@ -799,11 +900,16 @@ export default function AsetList() {
                 onOpenQr={(a) => setQrTarget(a)}
             />
 
-            {/* Modal Cetak QR */}
+            {/* Modal Cetak QR (Satuan / Massal) */}
             <QrLabelModal
                 aset={qrTarget}
-                isOpen={Boolean(qrTarget)}
-                onClose={() => setQrTarget(null)}
+                asets={qrBatchPayload?.items || null}
+                skippedUnverified={qrBatchPayload?.skippedUnverified || 0}
+                isOpen={Boolean(qrTarget || qrBatchPayload)}
+                onClose={() => {
+                    setQrTarget(null);
+                    setQrBatchPayload(null);
+                }}
             />
 
             {/* Modal Form Tambah/Edit */}

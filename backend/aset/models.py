@@ -1,9 +1,18 @@
 import re
+import secrets
 from decimal import Decimal
 from django.core.exceptions import ValidationError
 from django.db import models, transaction
 from django.conf import settings
 from django.utils import timezone
+
+
+QR_TOKEN_ALPHABET = '0123456789abcdefghjkmnpqrstvwxyz'
+
+
+def generate_aset_qr_token(length=12):
+    """Hasilkan token QR acak pendek tanpa karakter ambigu agar stiker kecil tetap mudah di-scan."""
+    return ''.join(secrets.choice(QR_TOKEN_ALPHABET) for _ in range(length))
 
 
 def _sanitize_kode_for_filename(raw_kode, fallback='aset'):
@@ -258,6 +267,7 @@ class Aset(models.Model):
     ]
 
     kode_aset = models.CharField(max_length=50, unique=True, db_index=True)
+    qr_token = models.CharField(max_length=24, unique=True, db_index=True, editable=False, blank=True)
     jenis = models.ForeignKey(AsetJenis, on_delete=models.PROTECT, related_name='aset_list')
     deskripsi = models.CharField(max_length=255, verbose_name='Deskripsi / Nama Barang')
     merk = models.CharField(max_length=120, blank=True)
@@ -325,8 +335,28 @@ class Aset(models.Model):
         verbose_name = 'Master Aset'
         verbose_name_plural = 'Master Aset'
 
+    def get_qr_url(self):
+        base_url = str(getattr(settings, 'ASET_QR_BASE_URL', 'https://simak.rssiaga.id') or 'https://simak.rssiaga.id').rstrip('/')
+        return f'{base_url}/qr/a/{self.qr_token}'
+
+    def _ensure_qr_token(self):
+        if self.qr_token:
+            return False
+        for _ in range(10):
+            candidate = generate_aset_qr_token()
+            if not type(self).objects.filter(qr_token=candidate).exists():
+                self.qr_token = candidate
+                return True
+        self.qr_token = generate_aset_qr_token(16)
+        return True
+
     def save(self, *args, **kwargs):
+        generated_qr = self._ensure_qr_token()
         update_fields = kwargs.get('update_fields')
+        if generated_qr and update_fields is not None and 'qr_token' not in update_fields:
+            update_fields = list(update_fields)
+            update_fields.append('qr_token')
+            kwargs['update_fields'] = update_fields
         should_sync = update_fields is None or ('foto' in update_fields or 'foto_awal' in update_fields)
         sync_to_foto = bool(should_sync and self.foto_awal and not self.foto)
         sync_to_foto_awal = bool(should_sync and self.foto and not self.foto_awal)

@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
+import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { ToastProvider } from './context/ToastContext';
 import Layout from './components/Layout';
@@ -62,7 +62,9 @@ import AsetPemeliharaan from './pages/Aset/AsetPemeliharaan';
 import AsetMutasiPeminjaman from './pages/Aset/AsetMutasiPeminjaman';
 import AsetPenghapusan from './pages/Aset/AsetPenghapusan';
 import AsetJenis from './pages/Aset/AsetJenis';
+import AsetQrLanding from './pages/Aset/AsetQrLanding';
 import { isAsetManagerUser } from './pages/Aset/asetPermissions';
+import { getSafeNextPath } from './utils/safeRedirect';
 import LoadingScreen from './components/LoadingScreen';
 import { useIdleTimeout } from './hooks/useIdleTimeout';
 import IdleWarningModal from './components/IdleWarningModal';
@@ -148,13 +150,18 @@ function IdleGuard() {
 // ── Routes ────────────────────────────────────────────────
 const AppRoutes = () => {
     const { user } = useAuth();
+    const location = useLocation();
+    const postLoginTarget = getSafeNextPath(location.search);
 
     return (
         <Routes>
+            {/* Dynamic QR Hybrid (Publik + Staff Login) */}
+            <Route path="/qr/a/:token" element={<AsetQrLanding />} />
+
             {/* Login */}
             <Route
                 path="/login"
-                element={!user ? <Login /> : <Navigate to="/" />}
+                element={!user ? <Login /> : <Navigate to={postLoginTarget} replace />}
             />
 
             {/* Home & Apps */}

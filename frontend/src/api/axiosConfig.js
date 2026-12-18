@@ -37,9 +37,12 @@ api.interceptors.response.use(
                 original.headers.Authorization = `Bearer ${res.data.access}`;
                 return api(original);
             } catch {
-                localStorage.clear();
-                // Hanya redirect ke login jika bukan dari endpoint login
-                if (!original.url?.includes('/auth/login/')) {
+                localStorage.removeItem('access_token');
+                localStorage.removeItem('refresh_token');
+                localStorage.removeItem('user');
+                const onPublicQrRoute = typeof window !== 'undefined' && window.location.pathname.startsWith('/qr/');
+                // Hanya redirect ke login jika bukan dari endpoint login, bukan halaman publik QR, dan tidak di-skip
+                if (!original.url?.includes('/auth/login/') && !original.skipAuthRedirect && !onPublicQrRoute) {
                     window.location.href = '/login';
                 }
             }

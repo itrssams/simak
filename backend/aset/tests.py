@@ -2670,6 +2670,154 @@ class AsetAndPerbaikanTests(APITestCase):
                 self.assertEqual(fp.read(), pdf_bytes)
 
 
+@override_settings(ALLOWED_HOSTS=['*'], ASET_QR_BASE_URL='https://simak.rssiaga.id')
+class AsetDynamicQrTests(APITestCase):
+    def setUp(self):
+        User = get_user_model()
+        self.unit_a = Unit.objects.create(nama='Poli Bedah QR')
+        self.unit_b = Unit.objects.create(nama='Poli Anak QR')
+        self.admin = User.objects.create_user(
+            username='qr_admin',
+            password='password123',
+            unit=self.unit_a,
+            is_superuser=True,
+            is_staff=True,
+        )
+        self.staff_a = User.objects.create_user(
+            username='qr_staff_a',
+            password='password123',
+            unit=self.unit_a,
+        )
+        self.staff_b = User.objects.create_user(
+            username='qr_staff_b',
+            password='password123',
+            unit=self.unit_b,
+        )
+        self.kelompok = AsetKelompok.objects.create(
+            kode='QR_K1',
+            nama='Kelompok 1 QR',
+            masa_manfaat_tahun=4,
+            masa_manfaat_bulan=48,
+            tarif_garis_lurus=Decimal('25.00'),
+        )
+        self.kategori = AsetKategori.objects.create(kode='QRAM', nama='Alkes QR')
+        self.jenis = AsetJenis.objects.create(
+            kategori=self.kategori,
+            kode='QRUS',
+            nama='USG QR Test',
+            kelompok_default=self.kelompok,
+        )
+        self.ruangan = AsetRuangan.objects.create(nama='Ruang Poli Bedah QR', is_active=True)
+
+        self.aset_verified = Aset.objects.create(
+            kode_aset='QRA-QRUS-2026-0001',
+            jenis=self.jenis,
+            deskripsi='USG Doppler Portable',
+            merk='Mindray',
+            spesifikasi='DP-10',
+            nomor_seri='SN-MINDRAY-999',
+            unit=self.unit_a,
+            ruangan=self.ruangan,
+            lokasi_teks='Ruang Poli Bedah QR',
+            status_kelayakan='A',
+            status_aset='aktif',
+            status_verifikasi='terverifikasi',
+            harga_perolehan=Decimal('35000000.00'),
+            bulan_perolehan=date(2026, 1, 1),
+            kelompok=self.kelompok,
+            masa_manfaat_bulan=48,
+        )
+        self.aset_pending = Aset.objects.create(
+            kode_aset='QRA-QRUS-2026-0002',
+            jenis=self.jenis,
+            deskripsi='Stetoskop Pending Verif',
+            unit=self.unit_a,
+            ruangan=self.ruangan,
+            lokasi_teks='Ruang Poli Bedah QR',
+            status_kelayakan='A',
+            status_aset='aktif',
+            status_verifikasi='menunggu_verifikasi',
+            kelompok=self.kelompok,
+            masa_manfaat_bulan=48,
+        )
+
+    def test_qr_token_auto_generated_and_immutable_on_kode_change(self):
+        token_awal = self.aset_verified.qr_token
+        self.assertTrue(token_awal)
+        self.assertGreaterEqual(len(token_awal), 12)
+        self.assertEqual(self.aset_verified.get_qr_url(), f'https://simak.rssiaga.id/qr/a/{token_awal}')
+
+        self.aset_verified.kode_aset = 'QRB-QRUS-2026-0999'
+        self.aset_verified.save(update_fields=['kode_aset'])
+        self.aset_verified.refresh_from_db()
+        self.assertEqual(self.aset_verified.qr_token, token_awal)
+
+    def test_hybrid_qr_lookup_public_vs_stale_token_vs_staff_vs_admin(self):
+        url = f'/api/aset/qr/{self.aset_verified.qr_token}/'
+
+        # 1. Publik / Tamu: aman, tanpa serial/foto/harga
+        self.client.force_authenticate(user=None)
+        res_pub = self.client.get(url)
+        self.assertEqual(res_pub.status_code, status.HTTP_200_OK)
+        self.assertFalse(res_pub.data['authenticated'])
+        self.assertIsNone(res_pub.data['detail'])
+        self.assertEqual(res_pub.data['public_info']['kode_aset'], 'QRA-QRUS-2026-0001')
+        self.assertEqual(res_pub.data['public_info']['unit_nama'], 'Poli Bedah QR')
+        self.assertNotIn('harga_perolehan', res_pub.data['public_info'])
+        self.assertNotIn('nomor_seri', res_pub.data['public_info'])
+
+        # 2. Token JWT basi/rusak di header Authorization tidak boleh 401 — fallback ke mode publik
+        res_stale = self.client.get(url, HTTP_AUTHORIZATION='Bearer token.rusak.expired')
+        self.assertEqual(res_stale.status_code, status.HTTP_200_OK)
+        self.assertFalse(res_stale.data['authenticated'])
+        self.assertIsNone(res_stale.data['detail'])
+
+        # 3. Staff unit lain: login tapi detail dibatasi
+        self.client.force_authenticate(user=self.staff_b)
+        res_b = self.client.get(url)
+        self.assertEqual(res_b.status_code, status.HTTP_200_OK)
+        self.assertTrue(res_b.data['authenticated'])
+        self.assertFalse(res_b.data['permissions']['can_view_detail'])
+        self.assertIsNone(res_b.data['detail'])
+
+        # 4. Staff unit pemilik: detail muncul & aksi unit aktif, namun finansial disembunyikan
+        self.client.force_authenticate(user=self.staff_a)
+        res_a = self.client.get(url)
+        self.assertEqual(res_a.status_code, status.HTTP_200_OK)
+        self.assertTrue(res_a.data['authenticated'])
+        self.assertTrue(res_a.data['permissions']['can_view_detail'])
+        self.assertTrue(res_a.data['permissions']['can_report_repair'])
+        self.assertTrue(res_a.data['permissions']['can_update_kelayakan'])
+        self.assertFalse(res_a.data['permissions']['is_financial_viewer'])
+        self.assertEqual(res_a.data['detail']['nomor_seri'], 'SN-MINDRAY-999')
+        self.assertIsNone(res_a.data['detail']['harga_perolehan'])
+
+        # 5. Admin / Viewer Finansial: nilai aset ikut tampil
+        self.client.force_authenticate(user=self.admin)
+        res_admin = self.client.get(url)
+        self.assertEqual(res_admin.status_code, status.HTTP_200_OK)
+        self.assertTrue(res_admin.data['permissions']['is_financial_viewer'])
+        self.assertEqual(Decimal(str(res_admin.data['detail']['harga_perolehan'])), Decimal('35000000.00'))
+
+        # 6. Token invalid -> 404
+        res_404 = self.client.get('/api/aset/qr/tidakadatoken123/')
+        self.assertEqual(res_404.status_code, status.HTTP_404_NOT_FOUND)
+
+    def test_qr_batch_endpoint_filters_verified_and_respects_ids(self):
+        self.client.force_authenticate(user=self.admin)
+        res_all = self.client.get('/api/aset/aset/qr-batch/')
+        self.assertEqual(res_all.status_code, status.HTTP_200_OK)
+        self.assertEqual(res_all.data['count'], 1)
+        self.assertEqual(res_all.data['skipped_unverified'], 1)
+        self.assertEqual(res_all.data['results'][0]['qr_url'], self.aset_verified.get_qr_url())
+
+        res_ids = self.client.get(f'/api/aset/aset/qr-batch/?ids={self.aset_verified.id},{self.aset_pending.id}')
+        self.assertEqual(res_ids.status_code, status.HTTP_200_OK)
+        self.assertEqual(res_ids.data['count'], 1)
+        self.assertEqual(res_ids.data['skipped_unverified'], 1)
+
+
+
 
 
 
