@@ -456,19 +456,18 @@ export default function TransactionCorrection() {
 
             {/* Search Section */}
             <div className="pc-section-card" style={{ padding: '24px', marginBottom: '24px' }}>
-                <form onSubmit={handleSearch} style={{ display: 'flex', gap: '12px' }}>
-                    <div style={{ flex: 1, position: 'relative' }}>
-                        <Search size={18} style={{ position: 'absolute', left: '12px', top: '11px', color: '#94a3b8' }} />
+                <form onSubmit={handleSearch} className="tc-search-form">
+                    <div className="pc-filter-search tc-search-box">
+                        <Search size={17} className="tc-search-icon" />
                         <input
                             type="text"
-                            className="pc-input"
-                            style={{ paddingLeft: '38px', height: '40px' }}
+                            className="pc-filter-input tc-search-input"
                             placeholder="Masukkan No. Kunjungan, No. RM, atau Nama Pasien"
                             value={searchQuery}
                             onChange={(e) => setSearchQuery(e.target.value)}
                         />
                     </div>
-                    <button type="submit" className="pc-btn-primary" style={{ height: '40px' }} disabled={isSearching}>
+                    <button type="submit" className="pc-btn-primary tc-search-btn" disabled={isSearching}>
                         {isSearching ? 'Mencari...' : 'Cari Data'}
                     </button>
                 </form>
