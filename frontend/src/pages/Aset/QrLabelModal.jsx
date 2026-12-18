@@ -9,37 +9,64 @@ const PUBLIC_ORIGIN = 'https://simak.rssiaga.id';
 
 const PRINT_PRESETS = [
     {
-        id: 'a4_3x8',
+        id: 'a4_64x34',
         group: 'Kertas Stiker A4',
-        label: 'A4 Grid 3×8 (24 label/lbr • ~64×34 mm)',
+        label: 'Stiker A4 — 64 × 34 mm (Tom & Jerry 121 • 4 kol Landscape / 3 kol Portrait)',
         mode: 'a4',
-        cols: 3,
+        widthMm: 64,
+        heightMm: 34,
+        colsLandscape: 4,
+        colsPortrait: 3,
         qrPx: 68,
+        qrMm: 19,
         paddingMm: '2.5mm 3mm',
-        minHeightMm: '33mm',
+        gapMm: '3mm 3mm',
+        sizeTier: 'normal',
+    },
+    {
+        id: 'a4_88x36',
+        group: 'Kertas Stiker A4',
+        label: 'Stiker A4 — 88 × 36 mm (Lega • 3 kol Landscape / 2 kol Portrait)',
+        mode: 'a4',
+        widthMm: 88,
+        heightMm: 36,
+        colsLandscape: 3,
+        colsPortrait: 2,
+        qrPx: 74,
+        qrMm: 22,
+        paddingMm: '2.5mm 3.5mm',
         gapMm: '3mm 3.5mm',
+        sizeTier: 'normal',
     },
     {
-        id: 'a4_2x5',
+        id: 'a4_90x50',
         group: 'Kertas Stiker A4',
-        label: 'A4 Grid Besar 2×5 (10 label/lbr • ~94×52 mm)',
+        label: 'Stiker A4 Besar — 90 × 50 mm (3 kol Landscape / 2 kol Portrait)',
         mode: 'a4',
-        cols: 2,
+        widthMm: 90,
+        heightMm: 50,
+        colsLandscape: 3,
+        colsPortrait: 2,
         qrPx: 92,
+        qrMm: 26,
         paddingMm: '4mm 4.5mm',
-        minHeightMm: '50mm',
-        gapMm: '4mm 5mm',
+        gapMm: '4mm 4mm',
+        sizeTier: 'large',
     },
     {
-        id: 'a4_4x10',
+        id: 'a4_45x26',
         group: 'Kertas Stiker A4',
-        label: 'A4 Grid Mini 4×10 (40 label/lbr • ~46×26 mm)',
+        label: 'Stiker A4 Mini — 45 × 26 mm (6 kol Landscape / 4 kol Portrait)',
         mode: 'a4',
-        cols: 4,
+        widthMm: 45,
+        heightMm: 26,
+        colsLandscape: 6,
+        colsPortrait: 4,
         qrPx: 50,
+        qrMm: 15,
         paddingMm: '1.8mm 2mm',
-        minHeightMm: '25mm',
-        gapMm: '2.5mm 2.5mm',
+        gapMm: '2.5mm 3mm',
+        sizeTier: 'mini',
     },
     {
         id: 'thermal_50x30',
@@ -89,7 +116,7 @@ const getRelativeQrPath = (item) => {
     return null;
 };
 
-function buildPrintCss(preset) {
+function buildPrintCss(preset, paperOrientation = 'landscape') {
     if (preset.mode === 'thermal') {
         const fontScale = preset.compact ? 0.72 : preset.widthMm >= 70 ? 1.08 : 0.92;
         return `
@@ -122,23 +149,27 @@ function buildPrintCss(preset) {
         `;
     }
 
-    const isMini = preset.cols >= 4;
-    const isLarge = preset.cols <= 2;
+    const isLandscape = paperOrientation !== 'portrait';
+    const cols = isLandscape ? preset.colsLandscape : preset.colsPortrait;
+    const isMini = preset.sizeTier === 'mini';
+    const isLarge = preset.sizeTier === 'large';
     return `
-        @page { size: A4 portrait; margin: 10mm 8mm; }
+        @page { size: A4 ${isLandscape ? 'landscape' : 'portrait'}; margin: 8mm 5mm; }
         * { box-sizing: border-box; }
         html, body { margin: 0; padding: 0; background: #ffffff; color: #000000; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
         .qr-sheet-container {
             display: grid;
-            grid-template-columns: repeat(${preset.cols}, minmax(0, 1fr));
+            grid-template-columns: repeat(${cols}, ${preset.widthMm}mm);
             gap: ${preset.gapMm};
-            align-items: stretch;
+            justify-content: center;
+            align-content: start;
         }
         .qr-label-card {
+            width: ${preset.widthMm}mm;
+            height: ${preset.heightMm}mm;
             border: 0.4mm solid #0f172a;
             border-radius: 1.8mm;
             padding: ${preset.paddingMm};
-            min-height: ${preset.minHeightMm};
             display: flex;
             align-items: center;
             gap: ${isMini ? '2mm' : '3mm'};
@@ -148,7 +179,7 @@ function buildPrintCss(preset) {
             overflow: hidden;
         }
         .qr-code-box { flex-shrink: 0; display: flex; align-items: center; justify-content: center; }
-        .qr-code-box svg { display: block; width: ${isMini ? '15mm' : isLarge ? '26mm' : '19mm'}; height: auto; }
+        .qr-code-box svg { display: block; width: ${preset.qrMm}mm; height: auto; }
         .qr-info { flex: 1; min-width: 0; text-align: left; }
         .qr-hosp { font-size: ${isMini ? '5.5pt' : isLarge ? '8pt' : '6.5pt'}; font-weight: 800; color: #475569; text-transform: uppercase; letter-spacing: 0.04em; margin-bottom: 0.5mm; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
         .qr-kode { font-size: ${isMini ? '7.8pt' : isLarge ? '12.5pt' : '9.5pt'}; font-weight: 900; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: #000000; line-height: 1.15; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -167,7 +198,8 @@ export default function QrLabelModal({
     useBodyScrollLock(isOpen, onClose);
 
     const printAreaRef = useRef(null);
-    const [presetId, setPresetId] = useState('a4_3x8');
+    const [presetId, setPresetId] = useState('a4_64x34');
+    const [paperOrientation, setPaperOrientation] = useState('landscape');
     const [showHospitalName, setShowHospitalName] = useState(true);
 
     const items = useMemo(() => {
@@ -196,7 +228,7 @@ export default function QrLabelModal({
             <html>
                 <head>
                     <title>${titleText}</title>
-                    <style>${buildPrintCss(activePreset)}</style>
+                    <style>${buildPrintCss(activePreset, paperOrientation)}</style>
                 </head>
                 <body>
                     ${printContent.innerHTML}
@@ -302,6 +334,20 @@ export default function QrLabelModal({
                                 </optgroup>
                             </select>
                         </label>
+
+                        {activePreset.mode === 'a4' && (
+                            <label className="aset-qr-control-field" style={{ flex: '0 0 210px', minWidth: '180px' }}>
+                                <span>Orientasi Kertas A4 (Ukuran Label Tetap)</span>
+                                <select
+                                    className="aset-select"
+                                    value={paperOrientation}
+                                    onChange={(e) => setPaperOrientation(e.target.value)}
+                                >
+                                    <option value="landscape">Landscape (Mendatar)</option>
+                                    <option value="portrait">Portrait (Tegak)</option>
+                                </select>
+                            </label>
+                        )}
 
                         {!activePreset.compact && (
                             <label className="aset-qr-toggle">
