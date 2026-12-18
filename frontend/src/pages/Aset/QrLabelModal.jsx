@@ -110,16 +110,16 @@ const PRINT_PRESETS = [
 
 const CUT_STYLE_OPTIONS = [
     {
+        id: 'dashed_grid',
+        label: 'Garis Putus-putus Penuh (0 mm Tanpa Celah — Pemotong Kertas)',
+    },
+    {
         id: 'crop_plus',
-        label: "Tanda Potong Tepi Penuh + '+' Sudut Tipis (Pemotong Kertas)",
+        label: "Tanda Potong Tepi Penuh + '+' Sudut Tipis (Stiker Polos)",
     },
     {
         id: 'crop_only',
         label: 'Tanda Potong Tepi Penuh Saja (Stiker 100% Polos)',
-    },
-    {
-        id: 'dashed_grid',
-        label: 'Garis Putus-putus Penuh (0 mm Tanpa Celah)',
     },
     {
         id: 'box_gap',
@@ -201,8 +201,7 @@ function buildPrintCss(preset, paperOrientation = 'landscape', cutStyle = 'crop_
         .qr-info { flex: 1; min-width: 0; text-align: left; }
         .qr-hosp { font-size: ${isMini ? '5.5pt' : isLarge ? '8pt' : '6.5pt'}; font-weight: 800; color: #475569; text-transform: uppercase; letter-spacing: 0.04em; margin-bottom: 0.5mm; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
         .qr-kode { font-size: ${isMini ? '7.8pt' : isLarge ? '12.5pt' : '9.5pt'}; font-weight: 900; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: #000000; line-height: 1.15; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-        .qr-desc { font-size: ${isMini ? '6.5pt' : isLarge ? '9.5pt' : '7.5pt'}; font-weight: 700; color: #111827; line-height: 1.2; margin-top: 0.5mm; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-        .qr-loc { font-size: ${isMini ? '5.8pt' : isLarge ? '8.5pt' : '6.5pt'}; color: #475569; margin-top: 0.6mm; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .qr-desc { font-size: ${isMini ? '6.5pt' : isLarge ? '9.8pt' : '7.8pt'}; font-weight: 700; color: #111827; line-height: 1.22; margin-top: 0.6mm; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
     `;
 
     if (cutStyle === 'box_gap') {
@@ -382,7 +381,7 @@ export default function QrLabelModal({
     const printAreaRef = useRef(null);
     const [presetId, setPresetId] = useState('a4_64x34');
     const [paperOrientation, setPaperOrientation] = useState('landscape');
-    const [cutStyle, setCutStyle] = useState('crop_plus');
+    const [cutStyle, setCutStyle] = useState('dashed_grid');
     const [showHospitalName, setShowHospitalName] = useState(true);
 
     const items = useMemo(() => {
@@ -450,9 +449,6 @@ export default function QrLabelModal({
         const qrUrl = getQrUrlForAsset(item);
         const deskripsiClean = cleanText(item.deskripsi) || '-';
         const merkClean = cleanText(item.merk);
-        const unitText = [cleanText(item.unit_nama), cleanText(item.ruangan_nama) || cleanText(item.lokasi_teks)]
-            .filter(Boolean)
-            .join(' • ') || '-';
         const labelDesc = merkClean ? `${deskripsiClean} (${merkClean})` : deskripsiClean;
 
         return (
@@ -471,9 +467,6 @@ export default function QrLabelModal({
                     )}
                     <div className="qr-kode">{item.kode_aset}</div>
                     <div className="qr-desc">{labelDesc}</div>
-                    {!activePreset.compact && (
-                        <div className="qr-loc">{unitText}</div>
-                    )}
                 </div>
             </div>
         );
