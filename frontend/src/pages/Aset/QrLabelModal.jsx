@@ -43,20 +43,20 @@ const PRINT_PRESETS = [
         sizeTier: 'normal',
     },
     {
-        id: 'a4_90x50',
+        id: 'a4_90x46',
         group: 'Kertas Stiker A4',
-        label: 'Stiker A4 Besar — 90 × 50 mm (3×3 Landscape / 2×5 Portrait)',
+        label: 'Stiker A4 Besar — 90 × 46 mm (3×4 Landscape / 2×6 Portrait)',
         mode: 'a4',
         widthMm: 90,
-        heightMm: 50,
+        heightMm: 46,
         colsLandscape: 3,
-        rowsLandscape: 3,
+        rowsLandscape: 4,
         colsPortrait: 2,
-        rowsPortrait: 5,
-        qrPx: 92,
+        rowsPortrait: 6,
+        qrPx: 90,
         qrMm: 26,
-        paddingMm: '4mm 4.5mm',
-        gapMm: '4mm 4mm',
+        paddingMm: '3.5mm 4mm',
+        gapMm: '3mm 4mm',
         sizeTier: 'large',
     },
     {
@@ -286,9 +286,9 @@ function CropMarksOverlay({ geom, preset, cutStyle }) {
     const xCoords = Array.from({ length: cols + 1 }, (_, i) => Number((padX + i * preset.widthMm).toFixed(2)));
     const yCoords = Array.from({ length: rows + 1 }, (_, i) => Number((padY + i * preset.heightMm).toFixed(2)));
 
-    // Keep edge tick marks >= 4mm inside physical sheet edge (safe for Epson L3210 roller margins)
+    // Keep edge tick marks >= 3.5mm inside physical sheet edge (safe for Epson L3210 roller margins)
     // and leave >= 1.5mm clear breathing room before the sticker edges.
-    const edgeInset = 4;
+    const edgeInset = 3.5;
     const tickClearX = padX >= 12 ? 2.5 : 1.5;
     const tickClearY = padY >= 12 ? 2.5 : 1.5;
     const topTickEnd = Number(Math.max(edgeInset + 2, padY - tickClearY).toFixed(2));
