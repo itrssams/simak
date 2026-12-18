@@ -7,6 +7,7 @@ import {
     Loader,
     Printer,
     Search,
+    Settings,
     Wrench,
 } from 'lucide-react';
 import DateRangePicker from '../../components/DateRangePicker';
