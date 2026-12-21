@@ -19,14 +19,14 @@ const PRINT_PRESETS = [
         rowsLandscape: 6,
         colsPortrait: 2,
         rowsPortrait: 8,
-        qrPx: 62,
-        qrMm: 17,
-        paddingMm: '1.2mm 1.5mm',
-        innerGapMm: '1.6mm',
+        qrPx: 104,
+        qrMm: 27.5,
+        paddingMm: '1.4mm 1.8mm',
+        innerGapMm: '2mm',
         gapMm: '1.5mm 1.5mm',
-        hospPt: 5.8,
-        kodePt: 8.6,
-        descPt: 7.4,
+        hospPt: 6.8,
+        kodePt: 9.6,
+        descPt: 9.8,
     },
     {
         id: 'a4_93x38',
@@ -39,14 +39,14 @@ const PRINT_PRESETS = [
         rowsLandscape: 5,
         colsPortrait: 2,
         rowsPortrait: 7,
-        qrPx: 74,
-        qrMm: 20.5,
-        paddingMm: '1.4mm 1.8mm',
-        innerGapMm: '1.8mm',
+        qrPx: 125,
+        qrMm: 33,
+        paddingMm: '1.8mm 2mm',
+        innerGapMm: '2.5mm',
         gapMm: '1.5mm 1.5mm',
-        hospPt: 6.8,
-        kodePt: 10.2,
-        descPt: 8.4,
+        hospPt: 8.8,
+        kodePt: 13.8,
+        descPt: 12.6,
     },
     {
         id: 'a4_93x47',
@@ -59,14 +59,14 @@ const PRINT_PRESETS = [
         rowsLandscape: 4,
         colsPortrait: 2,
         rowsPortrait: 6,
-        qrPx: 86,
-        qrMm: 24,
-        paddingMm: '1.5mm 2mm',
-        innerGapMm: '2mm',
+        qrPx: 155,
+        qrMm: 41,
+        paddingMm: '2mm 2.2mm',
+        innerGapMm: '2.5mm',
         gapMm: '1.5mm 1.5mm',
-        hospPt: 7.4,
-        kodePt: 11.4,
-        descPt: 9.2,
+        hospPt: 8.2,
+        kodePt: 12.2,
+        descPt: 13.0,
     },
     {
         id: 'a4_56x32',
@@ -79,14 +79,14 @@ const PRINT_PRESETS = [
         rowsLandscape: 6,
         colsPortrait: 3,
         rowsPortrait: 8,
-        qrPx: 52,
-        qrMm: 13.5,
-        paddingMm: '1mm 1.3mm',
-        innerGapMm: '1.3mm',
+        qrPx: 92,
+        qrMm: 24.5,
+        paddingMm: '1.2mm 1.4mm',
+        innerGapMm: '1.5mm',
         gapMm: '1.2mm 1.2mm',
-        hospPt: 4.8,
-        kodePt: 6.8,
-        descPt: 6.4,
+        hospPt: 5.2,
+        kodePt: 7.2,
+        descPt: 7.8,
     },
     {
         id: 'thermal_50x30',
@@ -95,13 +95,13 @@ const PRINT_PRESETS = [
         mode: 'thermal',
         widthMm: 50,
         heightMm: 30,
-        qrPx: 68,
-        qrMm: 16.5,
-        paddingMm: '1.2mm 1.6mm',
+        qrPx: 88,
+        qrMm: 23,
+        paddingMm: '1.2mm 1.4mm',
         innerGapMm: '1.6mm',
-        hospPt: 4.8,
-        kodePt: 6.8,
-        descPt: 6.0,
+        hospPt: 4.5,
+        kodePt: 6.2,
+        descPt: 6.8,
         compact: false,
     },
     {
@@ -111,13 +111,13 @@ const PRINT_PRESETS = [
         mode: 'thermal',
         widthMm: 70,
         heightMm: 40,
-        qrPx: 92,
-        qrMm: 23,
-        paddingMm: '1.5mm 2mm',
+        qrPx: 132,
+        qrMm: 35,
+        paddingMm: '1.5mm 1.8mm',
         innerGapMm: '2mm',
-        hospPt: 6.2,
-        kodePt: 9.2,
-        descPt: 7.8,
+        hospPt: 5.8,
+        kodePt: 7.8,
+        descPt: 8.6,
         compact: false,
     },
     {
@@ -127,13 +127,13 @@ const PRINT_PRESETS = [
         mode: 'thermal',
         widthMm: 33,
         heightMm: 15,
-        qrPx: 40,
-        qrMm: 10,
-        paddingMm: '0.8mm 1.2mm',
-        innerGapMm: '1.2mm',
+        qrPx: 49,
+        qrMm: 13,
+        paddingMm: '0.8mm 1mm',
+        innerGapMm: '1mm',
         hospPt: 4.0,
-        kodePt: 5.4,
-        descPt: 4.8,
+        kodePt: 4.8,
+        descPt: 5.2,
         compact: true,
     },
 ];
@@ -195,9 +195,10 @@ function getAdaptiveTypography(preset, kode, desc) {
     else if (kodeLen > 17) kodePt *= 0.88;
 
     let descPt = preset.descPt;
-    if (descLen > 85) descPt *= 0.72;
-    else if (descLen > 58) descPt *= 0.80;
-    else if (descLen > 36) descPt *= 0.90;
+    if (descLen > 85) descPt *= 0.62;
+    else if (descLen > 58) descPt *= 0.72;
+    else if (descLen > 40) descPt *= 0.82;
+    else if (descLen > 26) descPt *= 0.90;
 
     return {
         hospPt: Number(preset.hospPt.toFixed(1)),
@@ -211,11 +212,11 @@ function buildPrintCss(preset, paperOrientation = 'landscape', cutStyle = 'dashe
         * { box-sizing: border-box; }
         html, body { margin: 0; padding: 0; background: #ffffff; color: #000000; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
         .qr-code-box { flex-shrink: 0; display: flex; align-items: center; justify-content: center; }
-        .qr-code-box svg { display: block; width: ${preset.qrMm}mm; height: auto; }
-        .qr-info { flex: 1; min-width: 0; text-align: left; }
-        .qr-hosp { font-weight: 800; color: #475569; text-transform: uppercase; letter-spacing: 0.02em; line-height: 1.1; margin-bottom: 0.3mm; white-space: normal; overflow-wrap: break-word; }
-        .qr-kode { font-weight: 900; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: #000000; line-height: 1.12; white-space: normal; overflow-wrap: anywhere; }
-        .qr-desc { font-weight: 700; color: #111827; line-height: 1.16; margin-top: 0.4mm; white-space: normal; overflow-wrap: break-word; }
+        .qr-code-box svg { display: block; width: ${preset.qrMm}mm; height: ${preset.qrMm}mm; }
+        .qr-info { flex: 1; min-width: 0; display: flex; flex-direction: column; justify-content: center; gap: 0.7mm; text-align: left; }
+        .qr-hosp { font-weight: 800; color: #334155; text-transform: uppercase; letter-spacing: 0.02em; line-height: 1.08; white-space: normal; overflow-wrap: break-word; }
+        .qr-kode { font-weight: 900; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: #000000; line-height: 1.08; white-space: normal; overflow-wrap: anywhere; }
+        .qr-desc { font-weight: 700; color: #111827; line-height: 1.15; white-space: normal; overflow-wrap: break-word; }
     `;
 
     if (preset.mode === 'thermal') {
