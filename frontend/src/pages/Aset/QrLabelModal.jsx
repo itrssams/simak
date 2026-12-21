@@ -9,72 +9,84 @@ const PUBLIC_ORIGIN = 'https://simak.rssiaga.id';
 
 const PRINT_PRESETS = [
     {
-        id: 'a4_64x34',
+        id: 'a4_70x32',
         group: 'Kertas Stiker A4',
-        label: 'Stiker A4 — 64 × 34 mm (4×5 Landscape / 3×8 Portrait)',
+        label: 'Stiker A4 Standar — 70 × 32 mm (4×6 Landscape / 2×8 Portrait)',
         mode: 'a4',
-        widthMm: 64,
-        heightMm: 34,
+        widthMm: 70,
+        heightMm: 32,
         colsLandscape: 4,
-        rowsLandscape: 5,
-        colsPortrait: 3,
+        rowsLandscape: 6,
+        colsPortrait: 2,
         rowsPortrait: 8,
-        qrPx: 68,
-        qrMm: 19,
-        paddingMm: '2.5mm 3mm',
-        gapMm: '3mm 3mm',
-        sizeTier: 'normal',
+        qrPx: 62,
+        qrMm: 17,
+        paddingMm: '1.2mm 1.5mm',
+        innerGapMm: '1.6mm',
+        gapMm: '1.5mm 1.5mm',
+        hospPt: 5.8,
+        kodePt: 8.6,
+        descPt: 7.4,
     },
     {
-        id: 'a4_88x36',
+        id: 'a4_93x38',
         group: 'Kertas Stiker A4',
-        label: 'Stiker A4 Lega — 88 × 36 mm (3×5 Landscape / 2×7 Portrait)',
+        label: 'Stiker A4 Lega — 93 × 38 mm (3×5 Landscape / 2×7 Portrait)',
         mode: 'a4',
-        widthMm: 88,
-        heightMm: 36,
+        widthMm: 93,
+        heightMm: 38,
         colsLandscape: 3,
         rowsLandscape: 5,
         colsPortrait: 2,
         rowsPortrait: 7,
         qrPx: 74,
-        qrMm: 22,
-        paddingMm: '2.5mm 3.5mm',
-        gapMm: '3mm 3.5mm',
-        sizeTier: 'normal',
+        qrMm: 20.5,
+        paddingMm: '1.4mm 1.8mm',
+        innerGapMm: '1.8mm',
+        gapMm: '1.5mm 1.5mm',
+        hospPt: 6.8,
+        kodePt: 10.2,
+        descPt: 8.4,
     },
     {
-        id: 'a4_90x46',
+        id: 'a4_93x47',
         group: 'Kertas Stiker A4',
-        label: 'Stiker A4 Besar — 90 × 46 mm (3×4 Landscape / 2×6 Portrait)',
+        label: 'Stiker A4 Besar — 93 × 47 mm (3×4 Landscape / 2×6 Portrait)',
         mode: 'a4',
-        widthMm: 90,
-        heightMm: 46,
+        widthMm: 93,
+        heightMm: 47,
         colsLandscape: 3,
         rowsLandscape: 4,
         colsPortrait: 2,
         rowsPortrait: 6,
-        qrPx: 90,
-        qrMm: 26,
-        paddingMm: '3.5mm 4mm',
-        gapMm: '3mm 4mm',
-        sizeTier: 'large',
+        qrPx: 86,
+        qrMm: 24,
+        paddingMm: '1.5mm 2mm',
+        innerGapMm: '2mm',
+        gapMm: '1.5mm 1.5mm',
+        hospPt: 7.4,
+        kodePt: 11.4,
+        descPt: 9.2,
     },
     {
-        id: 'a4_45x26',
+        id: 'a4_56x32',
         group: 'Kertas Stiker A4',
-        label: 'Stiker A4 Mini — 45 × 26 mm (6×7 Landscape / 4×10 Portrait)',
+        label: 'Stiker A4 Kecil — 56 × 32 mm (5×6 Landscape / 3×8 Portrait)',
         mode: 'a4',
-        widthMm: 45,
-        heightMm: 26,
-        colsLandscape: 6,
-        rowsLandscape: 7,
-        colsPortrait: 4,
-        rowsPortrait: 10,
-        qrPx: 50,
-        qrMm: 15,
-        paddingMm: '1.8mm 2mm',
-        gapMm: '2.5mm 3mm',
-        sizeTier: 'mini',
+        widthMm: 56,
+        heightMm: 32,
+        colsLandscape: 5,
+        rowsLandscape: 6,
+        colsPortrait: 3,
+        rowsPortrait: 8,
+        qrPx: 52,
+        qrMm: 13.5,
+        paddingMm: '1mm 1.3mm',
+        innerGapMm: '1.3mm',
+        gapMm: '1.2mm 1.2mm',
+        hospPt: 4.8,
+        kodePt: 6.8,
+        descPt: 6.4,
     },
     {
         id: 'thermal_50x30',
@@ -83,7 +95,13 @@ const PRINT_PRESETS = [
         mode: 'thermal',
         widthMm: 50,
         heightMm: 30,
-        qrPx: 74,
+        qrPx: 68,
+        qrMm: 16.5,
+        paddingMm: '1.2mm 1.6mm',
+        innerGapMm: '1.6mm',
+        hospPt: 4.8,
+        kodePt: 6.8,
+        descPt: 6.0,
         compact: false,
     },
     {
@@ -93,7 +111,13 @@ const PRINT_PRESETS = [
         mode: 'thermal',
         widthMm: 70,
         heightMm: 40,
-        qrPx: 98,
+        qrPx: 92,
+        qrMm: 23,
+        paddingMm: '1.5mm 2mm',
+        innerGapMm: '2mm',
+        hospPt: 6.2,
+        kodePt: 9.2,
+        descPt: 7.8,
         compact: false,
     },
     {
@@ -103,7 +127,13 @@ const PRINT_PRESETS = [
         mode: 'thermal',
         widthMm: 33,
         heightMm: 15,
-        qrPx: 42,
+        qrPx: 40,
+        qrMm: 10,
+        paddingMm: '0.8mm 1.2mm',
+        innerGapMm: '1.2mm',
+        hospPt: 4.0,
+        kodePt: 5.4,
+        descPt: 4.8,
         compact: true,
     },
 ];
@@ -123,7 +153,7 @@ const CUT_STYLE_OPTIONS = [
     },
     {
         id: 'box_gap',
-        label: 'Kotak Border Standar (Dengan Celah)',
+        label: 'Kotak Border Standar (Celah Rapat)',
     },
 ];
 
@@ -156,58 +186,67 @@ function getA4Geometry(preset, paperOrientation) {
     return { isLandscape, pageW, pageH, cols, rows, gridW, gridH, padX, padY };
 }
 
-function buildPrintCss(preset, paperOrientation = 'landscape', cutStyle = 'crop_plus') {
-    if (preset.mode === 'thermal') {
-        const fontScale = preset.compact ? 0.72 : preset.widthMm >= 70 ? 1.08 : 0.92;
-        return `
-            @page { size: ${preset.widthMm}mm ${preset.heightMm}mm; margin: 0; }
-            * { box-sizing: border-box; }
-            html, body { margin: 0; padding: 0; background: #ffffff; color: #000000; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
-            .qr-sheet-container { display: block; }
-            .qr-label-card {
-                width: ${preset.widthMm}mm;
-                height: ${preset.heightMm}mm;
-                padding: ${preset.compact ? '1mm 1.5mm' : '2mm 2.5mm'};
-                display: flex;
-                align-items: center;
-                gap: ${preset.compact ? '1.5mm' : '2.2mm'};
-                overflow: hidden;
-                page-break-after: always;
-                break-after: page;
-                background: #ffffff;
-                border: ${preset.compact ? 'none' : '0.4mm solid #0f172a'};
-                border-radius: ${preset.compact ? '0' : '1.2mm'};
-            }
-            .qr-label-card:last-child { page-break-after: auto; break-after: auto; }
-            .qr-code-box { flex-shrink: 0; display: flex; align-items: center; justify-content: center; }
-            .qr-code-box svg { display: block; width: ${preset.compact ? '11.5mm' : preset.widthMm >= 70 ? '26mm' : '19mm'}; height: auto; }
-            .qr-info { flex: 1; min-width: 0; text-align: left; }
-            .qr-hosp { font-size: ${(6.5 * fontScale).toFixed(1)}pt; font-weight: 800; color: #334155; text-transform: uppercase; letter-spacing: 0.03em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-            .qr-kode { font-size: ${(9.5 * fontScale).toFixed(1)}pt; font-weight: 900; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: #000000; margin: 0.3mm 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-            .qr-desc { font-size: ${(7.5 * fontScale).toFixed(1)}pt; font-weight: 700; color: #111827; line-height: 1.15; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-            .qr-loc { font-size: ${(6.5 * fontScale).toFixed(1)}pt; color: #475569; margin-top: 0.4mm; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-        `;
-    }
+function getAdaptiveTypography(preset, kode, desc) {
+    const kodeLen = String(kode || '').length;
+    const descLen = String(desc || '').length;
 
-    const geom = getA4Geometry(preset, paperOrientation);
-    const isMini = preset.sizeTier === 'mini';
-    const isLarge = preset.sizeTier === 'large';
+    let kodePt = preset.kodePt;
+    if (kodeLen > 22) kodePt *= 0.80;
+    else if (kodeLen > 17) kodePt *= 0.88;
 
-    const commonTypography = `
+    let descPt = preset.descPt;
+    if (descLen > 85) descPt *= 0.72;
+    else if (descLen > 58) descPt *= 0.80;
+    else if (descLen > 36) descPt *= 0.90;
+
+    return {
+        hospPt: Number(preset.hospPt.toFixed(1)),
+        kodePt: Number(Math.max(4.4, kodePt).toFixed(1)),
+        descPt: Number(Math.max(4.2, descPt).toFixed(1)),
+    };
+}
+
+function buildPrintCss(preset, paperOrientation = 'landscape', cutStyle = 'dashed_grid') {
+    const baseTextRules = `
         * { box-sizing: border-box; }
         html, body { margin: 0; padding: 0; background: #ffffff; color: #000000; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
         .qr-code-box { flex-shrink: 0; display: flex; align-items: center; justify-content: center; }
         .qr-code-box svg { display: block; width: ${preset.qrMm}mm; height: auto; }
         .qr-info { flex: 1; min-width: 0; text-align: left; }
-        .qr-hosp { font-size: ${isMini ? '5.5pt' : isLarge ? '8pt' : '6.5pt'}; font-weight: 800; color: #475569; text-transform: uppercase; letter-spacing: 0.04em; margin-bottom: 0.5mm; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-        .qr-kode { font-size: ${isMini ? '7.8pt' : isLarge ? '12.5pt' : '9.5pt'}; font-weight: 900; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: #000000; line-height: 1.15; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-        .qr-desc { font-size: ${isMini ? '6.5pt' : isLarge ? '9.8pt' : '7.8pt'}; font-weight: 700; color: #111827; line-height: 1.22; margin-top: 0.6mm; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+        .qr-hosp { font-weight: 800; color: #475569; text-transform: uppercase; letter-spacing: 0.02em; line-height: 1.1; margin-bottom: 0.3mm; white-space: normal; overflow-wrap: break-word; }
+        .qr-kode { font-weight: 900; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: #000000; line-height: 1.12; white-space: normal; overflow-wrap: anywhere; }
+        .qr-desc { font-weight: 700; color: #111827; line-height: 1.16; margin-top: 0.4mm; white-space: normal; overflow-wrap: break-word; }
     `;
+
+    if (preset.mode === 'thermal') {
+        return `
+            @page { size: ${preset.widthMm}mm ${preset.heightMm}mm; margin: 0; }
+            ${baseTextRules}
+            .qr-sheet-container { display: block; }
+            .qr-label-card {
+                width: ${preset.widthMm}mm;
+                height: ${preset.heightMm}mm;
+                padding: ${preset.paddingMm};
+                display: flex;
+                align-items: center;
+                gap: ${preset.innerGapMm};
+                overflow: hidden;
+                page-break-after: always;
+                break-after: page;
+                background: #ffffff;
+                border: ${preset.compact ? 'none' : '0.35mm solid #0f172a'};
+                border-radius: ${preset.compact ? '0' : '1mm'};
+            }
+            .qr-label-card:last-child { page-break-after: auto; break-after: auto; }
+        `;
+    }
+
+    const geom = getA4Geometry(preset, paperOrientation);
 
     if (cutStyle === 'box_gap') {
         return `
-            @page { size: A4 ${geom.isLandscape ? 'landscape' : 'portrait'}; margin: 8mm 5mm; }
-            ${commonTypography}
+            @page { size: A4 ${geom.isLandscape ? 'landscape' : 'portrait'}; margin: 6mm 4mm; }
+            ${baseTextRules}
             .qr-sheet-container {
                 display: grid;
                 grid-template-columns: repeat(${geom.cols}, ${preset.widthMm}mm);
@@ -218,12 +257,12 @@ function buildPrintCss(preset, paperOrientation = 'landscape', cutStyle = 'crop_
             .qr-label-card {
                 width: ${preset.widthMm}mm;
                 height: ${preset.heightMm}mm;
-                border: 0.4mm solid #0f172a;
-                border-radius: 1.8mm;
+                border: 0.35mm solid #0f172a;
+                border-radius: 1.2mm;
                 padding: ${preset.paddingMm};
                 display: flex;
                 align-items: center;
-                gap: ${isMini ? '2mm' : '3mm'};
+                gap: ${preset.innerGapMm};
                 background: #ffffff;
                 break-inside: avoid;
                 page-break-inside: avoid;
@@ -232,10 +271,9 @@ function buildPrintCss(preset, paperOrientation = 'landscape', cutStyle = 'crop_
         `;
     }
 
-    // Seamless edge-to-edge 0 mm grid with explicit perimeter crop marks per page
     return `
         @page { size: A4 ${geom.isLandscape ? 'landscape' : 'portrait'}; margin: 0; }
-        ${commonTypography}
+        ${baseTextRules}
         .qr-a4-page {
             position: relative;
             width: ${geom.pageW}mm;
@@ -265,7 +303,7 @@ function buildPrintCss(preset, paperOrientation = 'landscape', cutStyle = 'crop_
             padding: ${preset.paddingMm};
             display: flex;
             align-items: center;
-            gap: ${isMini ? '2mm' : '3mm'};
+            gap: ${preset.innerGapMm};
             background: transparent;
             overflow: hidden;
         }
@@ -285,17 +323,17 @@ function CropMarksOverlay({ geom, preset, cutStyle }) {
     const xCoords = Array.from({ length: cols + 1 }, (_, i) => Number((padX + i * preset.widthMm).toFixed(2)));
     const yCoords = Array.from({ length: rows + 1 }, (_, i) => Number((padY + i * preset.heightMm).toFixed(2)));
 
-    // Keep edge tick marks >= 3.5mm inside physical sheet edge (safe for Epson L3210 roller margins)
-    // and leave >= 1.5mm clear breathing room before the sticker edges.
+    // Keep outer edge marks >= 3.5mm inside sheet edge (safe for Epson L3210 roller margins)
+    // and clear of sticker border (>= 1.2mm gap).
     const edgeInset = 3.5;
-    const tickClearX = padX >= 12 ? 2.5 : 1.5;
-    const tickClearY = padY >= 12 ? 2.5 : 1.5;
-    const topTickEnd = Number(Math.max(edgeInset + 2, padY - tickClearY).toFixed(2));
-    const botTickStart = Number(Math.min(pageH - edgeInset - 2, pageH - padY + tickClearY).toFixed(2));
-    const leftTickEnd = Number(Math.max(edgeInset + 2, padX - tickClearX).toFixed(2));
-    const rightTickStart = Number(Math.min(pageW - edgeInset - 2, pageW - padX + tickClearX).toFixed(2));
+    const tickClearX = padX >= 10 ? 2.0 : 1.2;
+    const tickClearY = padY >= 10 ? 2.0 : 1.2;
+    const topTickEnd = Number(Math.max(edgeInset + 1.5, padY - tickClearY).toFixed(2));
+    const botTickStart = Number(Math.min(pageH - edgeInset - 1.5, pageH - padY + tickClearY).toFixed(2));
+    const leftTickEnd = Number(Math.max(edgeInset + 1.5, padX - tickClearX).toFixed(2));
+    const rightTickStart = Number(Math.min(pageW - edgeInset - 1.5, pageW - padX + tickClearX).toFixed(2));
 
-    const crossArm = 1.1;
+    const crossArm = 1.0;
 
     return (
         <svg
@@ -304,7 +342,6 @@ function CropMarksOverlay({ geom, preset, cutStyle }) {
             xmlns="http://www.w3.org/2000/svg"
             shapeRendering="crispEdges"
         >
-            {/* Outer perimeter crop marks on all 4 sheet edges across the full grid */}
             {xCoords.map((x, idx) => (
                 <g key={`v-${idx}`}>
                     <line x1={x} y1={edgeInset} x2={x} y2={topTickEnd} stroke="#475569" strokeWidth="0.3" />
@@ -341,27 +378,12 @@ function CropMarksOverlay({ geom, preset, cutStyle }) {
                 </g>
             ))}
 
-            {/* Subtle '+' alignment hairlines at label corners so cut strips stay alignable */}
             {cutStyle === 'crop_plus' &&
                 xCoords.map((x, ci) =>
                     yCoords.map((y, ri) => (
                         <g key={`c-${ci}-${ri}`}>
-                            <line
-                                x1={x - crossArm}
-                                y1={y}
-                                x2={x + crossArm}
-                                y2={y}
-                                stroke="#94a3b8"
-                                strokeWidth="0.22"
-                            />
-                            <line
-                                x1={x}
-                                y1={y - crossArm}
-                                x2={x}
-                                y2={y + crossArm}
-                                stroke="#94a3b8"
-                                strokeWidth="0.22"
-                            />
+                            <line x1={x - crossArm} y1={y} x2={x + crossArm} y2={y} stroke="#94a3b8" strokeWidth="0.22" />
+                            <line x1={x} y1={y - crossArm} x2={x} y2={y + crossArm} stroke="#94a3b8" strokeWidth="0.22" />
                         </g>
                     ))
                 )}
@@ -379,7 +401,7 @@ export default function QrLabelModal({
     useBodyScrollLock(isOpen, onClose);
 
     const printAreaRef = useRef(null);
-    const [presetId, setPresetId] = useState('a4_64x34');
+    const [presetId, setPresetId] = useState('a4_70x32');
     const [paperOrientation, setPaperOrientation] = useState('landscape');
     const [cutStyle, setCutStyle] = useState('dashed_grid');
     const [showHospitalName, setShowHospitalName] = useState(true);
@@ -450,23 +472,30 @@ export default function QrLabelModal({
         const deskripsiClean = cleanText(item.deskripsi) || '-';
         const merkClean = cleanText(item.merk);
         const labelDesc = merkClean ? `${deskripsiClean} (${merkClean})` : deskripsiClean;
+        const typo = getAdaptiveTypography(activePreset, item.kode_aset, labelDesc);
 
         return (
             <div key={item.id || item.kode_aset || idx} className="qr-label-card aset-qr-tag-batch">
                 <div className="qr-code-box">
                     <QRCodeSVG
                         value={qrUrl}
-                        size={isBulk ? activePreset.qrPx : 92}
+                        size={isBulk ? activePreset.qrPx : 84}
                         level="M"
                         includeMargin={false}
                     />
                 </div>
                 <div className="qr-info">
                     {showHospitalName && !activePreset.compact && (
-                        <div className="qr-hosp">RS SIAGA AL-MUNAWWARAH</div>
+                        <div className="qr-hosp" style={{ fontSize: `${typo.hospPt}pt` }}>
+                            RS SIAGA AL MUNAWWARAH
+                        </div>
                     )}
-                    <div className="qr-kode">{item.kode_aset}</div>
-                    <div className="qr-desc">{labelDesc}</div>
+                    <div className="qr-kode" style={{ fontSize: `${typo.kodePt}pt` }}>
+                        {item.kode_aset}
+                    </div>
+                    <div className="qr-desc" style={{ fontSize: `${typo.descPt}pt` }}>
+                        {labelDesc}
+                    </div>
                 </div>
             </div>
         );
@@ -496,7 +525,7 @@ export default function QrLabelModal({
                     <p style={{ fontSize: '12px', color: '#94a3b8', margin: '0 0 12px 0', lineHeight: 1.5 }}>
                         QR menggunakan link permanen SIMAK (<code>simak.rssiaga.id</code>).
                         {activePreset.mode === 'a4' && cutStyle !== 'box_gap' && a4Geom && (
-                            <> Dicetak dalam <strong>{a4Pages.length} lembar A4 {a4Geom.isLandscape ? 'Landscape' : 'Portrait'}</strong> ({a4Geom.cols}×{a4Geom.rows} grid penuh) dengan tanda potong di seluruh 4 ujung kertas.</>
+                            <> Dicetak rapat dalam <strong>{a4Pages.length} lembar A4 {a4Geom.isLandscape ? 'Landscape' : 'Portrait'}</strong> ({a4Geom.cols}×{a4Geom.rows} = {a4Geom.cols * a4Geom.rows} label/lbr, margin tepi {a4Geom.padX}×{a4Geom.padY} mm).</>
                         )}
                     </p>
 
