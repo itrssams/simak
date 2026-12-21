@@ -4619,7 +4619,7 @@ body:has(.aset-modal-overlay) {
 
 .aset-qr-preview-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(275px, 1fr));
     gap: 10px;
 }
 
@@ -4653,6 +4653,10 @@ body:has(.aset-modal-overlay) {
 .aset-qr-tag-batch .qr-info {
     flex: 1;
     min-width: 0;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 3px;
 }
 
 .aset-qr-tag-batch .qr-hosp {
