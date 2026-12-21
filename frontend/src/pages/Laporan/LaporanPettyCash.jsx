@@ -147,7 +147,13 @@ export default function LaporanPettyCash() {
                 const matchPemohon = (item.pemohon || '').toLowerCase().includes(q);
                 const matchKeperluan = (item.keperluan || '').toLowerCase().includes(q);
                 const matchUnit = (item.unit || '').toLowerCase().includes(q);
-                if (!matchNo && !matchPemohon && !matchKeperluan && !matchUnit) return false;
+                const matchItems = Array.isArray(item.items) && item.items.some((it) =>
+                    (it.deskripsi || '').toLowerCase().includes(q) ||
+                    (it.nama_akun || '').toLowerCase().includes(q) ||
+                    (it.kode_akun || '').toLowerCase().includes(q) ||
+                    (it.pos_biaya || '').toLowerCase().includes(q)
+                );
+                if (!matchNo && !matchPemohon && !matchKeperluan && !matchUnit && !matchItems) return false;
             }
             return true;
         });
@@ -765,7 +771,7 @@ export default function LaporanPettyCash() {
                                     <Search size={16} />
                                     <input
                                         type="text"
-                                        placeholder="Cari no pengajuan, keperluan, pemohon, unit..."
+                                        placeholder="Cari no pengajuan, nama pemohon, nama barang/item, keperluan..."
                                         value={searchQuery}
                                         onChange={(e) => setSearchQuery(e.target.value)}
                                     />

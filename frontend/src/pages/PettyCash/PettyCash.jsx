@@ -208,13 +208,49 @@ function StatusMultiSelect({ value = [], onChange, statusCfg = {} }) {
     );
 }
 
+const getMatchingPCItems = (item, query) => {
+    const q = (query || '').trim().toLowerCase();
+    if (!q) return [];
+    const items = item?.laporan?.items || [];
+    return items.filter((it) =>
+        (it.deskripsi || '').toLowerCase().includes(q) ||
+        (it.nama_akun || '').toLowerCase().includes(q) ||
+        (it.kode_akun || '').toLowerCase().includes(q) ||
+        (it.pos_biaya || '').toLowerCase().includes(q)
+    );
+};
+
+const filterPCItem = (i, { status, dari, sampai, query }) => {
+    if (Array.isArray(status) && status.length > 0) {
+        if (!status.includes(i.status)) return false;
+    } else if (typeof status === 'string' && status) {
+        if (i.status !== status) return false;
+    }
+    const tglStr = String(i.tanggal || '').slice(0, 10);
+    const dariStr = dateToStr(dari);
+    const sampaiStr = dateToStr(sampai);
+    if (dariStr && tglStr && tglStr < dariStr) return false;
+    if (sampaiStr && tglStr && tglStr > sampaiStr) return false;
+
+    const q = (query || '').trim().toLowerCase();
+    if (!q) return true;
+    return Boolean(
+        i.no_pengajuan?.toLowerCase().includes(q) ||
+        i.keperluan?.toLowerCase().includes(q) ||
+        i.keterangan?.toLowerCase().includes(q) ||
+        i.created_by_name?.toLowerCase().includes(q) ||
+        i.laporan?.rincian?.toLowerCase().includes(q) ||
+        getMatchingPCItems(i, q).length > 0
+    );
+};
+
 function StableFilterBar({ searchVal, onSearch, statusVal, onStatus, statusCfg, dariVal, onDari, sampaiVal, onSampai, onReset, hasFilter }) {
     return (
         <div className="pc-filter-bar">
             <div className="pc-filter-row">
                 <div className="pc-filter-search">
                     <Search size={15} />
-                    <input className="pc-filter-input" placeholder="Cari nomor atau keperluan..." value={searchVal} onChange={e => onSearch(e.target.value)} />
+                    <input className="pc-filter-input" placeholder="Cari nomor, nama pengaju, nama barang, atau keperluan..." value={searchVal} onChange={e => onSearch(e.target.value)} />
                 </div>
                 <StatusMultiSelect value={statusVal} onChange={onStatus} statusCfg={statusCfg} />
                 <DateRangePicker
@@ -335,6 +371,7 @@ export default function PettyCash() {
     const [allPC, setAllPC] = useState([]);
     const [loadingPC, setLoadingPC] = useState(true);
     const [search, setSearch] = useState('');
+    const [debouncedSearch, setDebouncedSearch] = useState('');
     const [filterStatus, setFilterStatus] = useState([]);
     const [filterDari, setFilterDari] = useState(null);
     const [filterSampai, setFilterSampai] = useState(null);
@@ -520,8 +557,13 @@ export default function PettyCash() {
         modalSaldo || modalAjukanSaldo || modalApprovalSaldo || modalPrintRekap || imagePreview
     );
 
+    useEffect(() => {
+        const timer = setTimeout(() => setDebouncedSearch(search), 250);
+        return () => clearTimeout(timer);
+    }, [search]);
+
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    useEffect(() => { fetchAll(); }, [user?.id, canSeeSaldo, canReimbursement, page, pageSizePC, filterStatus, filterDari, filterSampai, pageRB, pageSizeRB, filterStatusRB, filterDariRB, filterSampaiRB]);
+    useEffect(() => { fetchAll(); }, [user?.id, canSeeSaldo, canReimbursement, page, pageSizePC, debouncedSearch, filterStatus, filterDari, filterSampai, pageRB, pageSizeRB, filterStatusRB, filterDariRB, filterSampaiRB]);
     useEffect(() => {
         if (!anyModalOpen) return undefined;
         const previousOverflow = document.body.style.overflow;
@@ -536,7 +578,7 @@ export default function PettyCash() {
         if (canReimbursement) setLoadingRB(true);
         try {
             const [pcRes, allPcRes, rbRes, allRbRes, saldoRes, penambahanRes] = await Promise.all([
-                api.get('/keuangan/petty-cash/', { params: pageParams(page, pageSizePC, { status: Array.isArray(filterStatus) ? (filterStatus.length > 0 ? filterStatus.join(',') : undefined) : (filterStatus || undefined), dari: dateToStr(filterDari), sampai: dateToStr(filterSampai) }) }).catch(e => null),
+                api.get('/keuangan/petty-cash/', { params: pageParams(page, pageSizePC, { status: Array.isArray(filterStatus) ? (filterStatus.length > 0 ? filterStatus.join(',') : undefined) : (filterStatus || undefined), dari: dateToStr(filterDari), sampai: dateToStr(filterSampai), search: debouncedSearch.trim() || undefined }) }).catch(e => null),
                 api.get('/keuangan/petty-cash/').catch(e => null),
                 canReimbursement
                     ? api.get('/keuangan/reimbursement/', { params: pageParams(pageRB, pageSizeRB, { status: filterStatusRB || undefined, dari: dateToStr(filterDariRB), sampai: dateToStr(filterSampaiRB) }) }).catch(e => null)
@@ -582,20 +624,28 @@ export default function PettyCash() {
     const showSuccess = (msg) => { setSuccess(msg); setTimeout(() => setSuccess(''), 3500); };
     const resetError = () => setError('');
 
-    // Filtered PC
-    const filteredPC = useMemo(() => listPC.filter(i => {
-        if (Array.isArray(filterStatus) && filterStatus.length > 0) {
-            if (!filterStatus.includes(i.status)) return false;
-        } else if (typeof filterStatus === 'string' && filterStatus) {
-            if (i.status !== filterStatus) return false;
-        }
-        if (search) { const q = search.toLowerCase(); if (!i.no_pengajuan?.toLowerCase().includes(q) && !i.keperluan?.toLowerCase().includes(q)) return false; }
-        if (filterDari && new Date(i.tanggal) < filterDari) return false;
-        if (filterSampai) { const s = new Date(filterSampai); s.setHours(23, 59, 59); if (new Date(i.tanggal) > s) return false; }
-        return true;
-    }), [listPC, filterStatus, search, filterDari, filterSampai]);
+    // Filtered PC (mendukung pencarian server lintas halaman + responsif saat mengetik)
+    const isSearchSyncing = search.trim() !== debouncedSearch.trim();
+    const filteredPC = useMemo(() => {
+        const source = allPC.length > 0 ? allPC : listPC;
+        return source.filter((i) => filterPCItem(i, {
+            status: filterStatus,
+            dari: filterDari,
+            sampai: filterSampai,
+            query: search,
+        }));
+    }, [allPC, listPC, filterStatus, search, filterDari, filterSampai]);
 
-    const pagedPC = search ? filteredPC : filteredPC;
+    const { pagedPC, displayTotalPC } = useMemo(() => {
+        if (!isSearchSyncing) {
+            return { pagedPC: listPC, displayTotalPC: totalPC };
+        }
+        const startIdx = (page - 1) * pageSizePC;
+        return {
+            pagedPC: filteredPC.slice(startIdx, startIdx + pageSizePC),
+            displayTotalPC: filteredPC.length,
+        };
+    }, [isSearchSyncing, listPC, totalPC, filteredPC, page, pageSizePC]);
     useEffect(() => setPage(1), [search, filterStatus, filterDari, filterSampai]);
 
     // Filtered RB
@@ -1349,7 +1399,13 @@ export default function PettyCash() {
     };
 
     const handleExportExcelPC = () => {
-        const dataToExport = search ? filteredPC : listPC;
+        const hasAnyFilter = Boolean(
+            search.trim() ||
+            (Array.isArray(filterStatus) ? filterStatus.length > 0 : filterStatus) ||
+            filterDari ||
+            filterSampai
+        );
+        const dataToExport = (hasAnyFilter || allPC.length > 0) ? filteredPC : listPC;
         if (!dataToExport || dataToExport.length === 0) {
             setError('Tidak ada data petty cash yang dapat diekspor.');
             return;
@@ -1646,7 +1702,7 @@ export default function PettyCash() {
                 <div className="pc-table-titlebar">
                     <div>
                         <p className="pc-table-heading">Daftar Petty Cash</p>
-                        <p className="pc-table-subheading">{search ? filteredPC.length : totalPC} pengajuan ditemukan</p>
+                        <p className="pc-table-subheading">{displayTotalPC} pengajuan ditemukan</p>
                     </div>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
                         <button
@@ -1683,13 +1739,25 @@ export default function PettyCash() {
                                 <th>No. Pengajuan</th><th>Tanggal</th><th>Keperluan</th><th>Nominal</th><th>Status</th><th style={{ textAlign: 'right' }}>Aksi</th>
                             </tr></thead>
                             <tbody>
-                                {pagedPC.map((item) => (
+                                {pagedPC.map((item) => {
+                                    const matchedItems = getMatchingPCItems(item, search);
+                                    return (
                                     <tr key={item.id} className="pc-tr">
                                         <td><span className="pc-table-id">{item.no_pengajuan}</span></td>
                                         <td className="pc-date-cell">{fmtTgl(item.tanggal)}</td>
-                                        <td style={{ maxWidth: 200 }}>
+                                        <td style={{ maxWidth: 260 }}>
                                             <p className="pc-cell-main" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{item.keperluan}</p>
                                             <p className="pc-cell-sub" style={{ marginTop: 2 }}>{item.created_by_name}</p>
+                                            {matchedItems.length > 0 && (
+                                                <p
+                                                    className="pc-cell-sub"
+                                                    style={{ marginTop: 2, color: '#6366f1', fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+                                                    title={matchedItems.map((it) => `${it.deskripsi} (${fmtQty(it.qty)} x ${fmt(it.harga_satuan || it.nilai)})`).join(', ')}
+                                                >
+                                                    Item cocok: {matchedItems.slice(0, 2).map((it) => `${it.deskripsi} (${fmt(it.harga_satuan || it.nilai)})`).join(', ')}
+                                                    {matchedItems.length > 2 ? ` +${matchedItems.length - 2} lainnya` : ''}
+                                                </p>
+                                            )}
                                         </td>
                                         <td className="pc-nominal-cell">
                                             <div>{fmt(item.nominal)}</div>
@@ -1776,14 +1844,15 @@ export default function PettyCash() {
                                             </div>
                                         </td>
                                     </tr>
-                                ))}
+                                    );
+                                })}
                             </tbody>
                         </table></div>}
 
                 <SimplePagination
                     page={page}
                     pageSize={pageSizePC}
-                    total={search ? filteredPC.length : totalPC}
+                    total={displayTotalPC}
                     onPageChange={setPage}
                     onPageSizeChange={(size) => { setPageSizePC(size); setPage(1); }}
                     className="pc-pagination"

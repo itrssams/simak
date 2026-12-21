@@ -14,9 +14,9 @@ from rest_framework.pagination import PageNumberPagination
 
 from rest_framework.exceptions import PermissionDenied, ValidationError
 
-from django.db.models import Sum
+from django.db.models import Sum, Count, Q, F, Value
 
-from django.db.models.functions import Coalesce, TruncDay, TruncMonth
+from django.db.models.functions import Coalesce, Concat, TruncDay, TruncMonth
 
 from django.db import connection, transaction, models
 from config.db_utils import get_rssams_cursor, rssams_atomic
@@ -32,8 +32,6 @@ from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
 
 from django.utils.html import escape
-
-from django.db.models import Sum, Count, Q, F
 
 from collections import defaultdict
 
@@ -8742,7 +8740,9 @@ class PettyCashViewSet(OptionalPaginationMixin, viewsets.ModelViewSet):
         if not can_access_petty_cash(self.request.user):
             return PettyCash.objects.none()
 
-        qs = PettyCash.objects.select_related('created_by', 'disetujui_oleh', 'dicairkan_oleh', 'laporan_disetujui_oleh').prefetch_related('laporan').all()
+        qs = PettyCash.objects.select_related(
+            'created_by', 'created_by__unit', 'disetujui_oleh', 'dicairkan_oleh', 'laporan_disetujui_oleh'
+        ).prefetch_related('laporan', 'laporan__items', 'laporan__foto_list', 'reimbursements').all()
         
         can_view_all = can_view_petty_cash_all(self.request.user)
         if not can_view_all:
@@ -8751,6 +8751,7 @@ class PettyCashViewSet(OptionalPaginationMixin, viewsets.ModelViewSet):
         st     = self.request.query_params.get('status')
         dari   = self.request.query_params.get('dari')
         sampai = self.request.query_params.get('sampai')
+        search = (self.request.query_params.get('search') or '').strip()
         if st:
             statuses = [s.strip() for s in st.split(',') if s.strip()]
             if len(statuses) == 1:
@@ -8759,6 +8760,28 @@ class PettyCashViewSet(OptionalPaginationMixin, viewsets.ModelViewSet):
                 qs = qs.filter(status__in=statuses)
         if dari:   qs = qs.filter(tanggal__gte=dari)
         if sampai: qs = qs.filter(tanggal__lte=sampai)
+        if search:
+            qs = qs.annotate(
+                _creator_full_name=Concat(
+                    Coalesce('created_by__first_name', Value('')),
+                    Value(' '),
+                    Coalesce('created_by__last_name', Value('')),
+                )
+            ).filter(
+                Q(no_pengajuan__icontains=search) |
+                Q(keperluan__icontains=search) |
+                Q(keterangan__icontains=search) |
+                Q(_creator_full_name__icontains=search) |
+                Q(created_by__first_name__icontains=search) |
+                Q(created_by__last_name__icontains=search) |
+                Q(created_by__username__icontains=search) |
+                Q(created_by__unit__nama__icontains=search) |
+                Q(laporan__rincian__icontains=search) |
+                Q(laporan__items__deskripsi__icontains=search) |
+                Q(laporan__items__nama_akun__icontains=search) |
+                Q(laporan__items__kode_akun__icontains=search) |
+                Q(laporan__items__pos_biaya__icontains=search)
+            ).distinct()
         return qs
 
     def perform_create(self, serializer):
