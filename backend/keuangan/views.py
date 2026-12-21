@@ -10098,6 +10098,8 @@ class LaporanPettyCashView(APIView):
                             'nama_akun': item.nama_akun,
                             'pos_biaya': item.pos_biaya,
                             'deskripsi': item.deskripsi,
+                            'qty': float(item.qty or 0),
+                            'harga_satuan': float(item.harga_satuan or 0),
                             'nilai': val,
                         })
                         if pc.status in ['dicairkan', 'dilaporkan', 'menunggu_pengembalian', 'selesai', 'menunggu_approval_laporan']:

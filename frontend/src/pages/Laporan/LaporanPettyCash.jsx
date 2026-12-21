@@ -54,6 +54,7 @@ const STATUS_META = {
 
 const fmt = (v) => 'Rp ' + Number(v || 0).toLocaleString('id-ID');
 const fmtNum = (v) => Number(v || 0).toLocaleString('id-ID');
+const fmtQty = (v) => Number(v ?? 0).toLocaleString('id-ID', { maximumFractionDigits: 2 });
 const dateId = (s, long = false) => {
     if (!s) return '-';
     return new Date(s).toLocaleDateString('id-ID', {
@@ -279,6 +280,45 @@ export default function LaporanPettyCash() {
         const wsTx = XLSX.utils.aoa_to_sheet(txRows);
         wsTx['!cols'] = [{ wch: 6 }, { wch: 18 }, { wch: 14 }, { wch: 15 }, { wch: 24 }, { wch: 18 }, { wch: 42 }, { wch: 20 }, { wch: 20 }, { wch: 16 }];
         XLSX.utils.book_append_sheet(wb, wsTx, 'Daftar Transaksi');
+
+        // 6. Sheet Rincian Item & Harga Satuan
+        const itemRows = [];
+        let itemNo = 0;
+        filteredPengajuan.forEach((p) => {
+            if (!p.items || p.items.length === 0) return;
+            p.items.forEach((it) => {
+                itemNo += 1;
+                itemRows.push([
+                    itemNo,
+                    p.no,
+                    p.tanggal,
+                    p.pemohon,
+                    p.unit,
+                    p.status,
+                    it.pos_biaya || '-',
+                    it.kode_akun || '-',
+                    it.nama_akun || '-',
+                    it.deskripsi || '-',
+                    it.qty ?? 1,
+                    it.harga_satuan ?? 0,
+                    it.nilai ?? 0,
+                ]);
+            });
+        });
+        if (itemRows.length > 0) {
+            const itemSheetAoa = [
+                ...metaHeader,
+                ['RINCIAN ITEM & HARGA SATUAN BELANJA PETTY CASH'],
+                ['No', 'No. Pengajuan', 'Tanggal', 'Pemohon', 'Unit', 'Status', 'Pos Biaya', 'Kode Akun', 'Nama Akun', 'Deskripsi Belanja', 'Qty', 'Harga Satuan (Rp)', 'Nilai Riil (Rp)'],
+                ...itemRows,
+            ];
+            const wsItems = XLSX.utils.aoa_to_sheet(itemSheetAoa);
+            wsItems['!cols'] = [
+                { wch: 6 }, { wch: 18 }, { wch: 14 }, { wch: 24 }, { wch: 18 }, { wch: 16 },
+                { wch: 22 }, { wch: 12 }, { wch: 24 }, { wch: 42 }, { wch: 9 }, { wch: 18 }, { wch: 18 }
+            ];
+            XLSX.utils.book_append_sheet(wb, wsItems, 'Rincian Item Belanja');
+        }
 
         XLSX.writeFile(wb, `Laporan_Petty_Cash_RS_Siaga_${dateToStr(dari)}_${dateToStr(sampai)}.xlsx`);
     };
@@ -850,18 +890,29 @@ export default function LaporanPettyCash() {
                                                                                     <th>Kode Akun</th>
                                                                                     <th>Nama Akun</th>
                                                                                     <th>Deskripsi Belanja</th>
-                                                                                    <th style={{ textAlign: 'right' }}>Nilai Riil</th>
+                                                                                    <th style={{ textAlign: 'right', width: 70 }}>Qty</th>
+                                                                                    <th style={{ textAlign: 'right', width: 120 }}>Harga Satuan</th>
+                                                                                    <th style={{ textAlign: 'right', width: 125 }}>Nilai Riil</th>
                                                                                 </tr>
                                                                             </thead>
                                                                             <tbody>
-                                                                                {p.items.map((it, iIdx) => (
-                                                                                    <tr key={iIdx}>
-                                                                                        <td><code>{it.kode_akun}</code></td>
-                                                                                        <td>{it.nama_akun}</td>
-                                                                                        <td>{it.deskripsi}</td>
-                                                                                        <td style={{ textAlign: 'right', fontWeight: 600 }}>{fmt(it.nilai)}</td>
-                                                                                    </tr>
-                                                                                ))}
+                                                                                {p.items.map((it, iIdx) => {
+                                                                                    const hs = Number(it.harga_satuan || 0);
+                                                                                    return (
+                                                                                        <tr key={iIdx}>
+                                                                                            <td><code>{it.kode_akun}</code></td>
+                                                                                            <td>{it.nama_akun}</td>
+                                                                                            <td>{it.deskripsi}</td>
+                                                                                            <td style={{ textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>
+                                                                                                {it.qty !== undefined && it.qty !== null ? fmtQty(it.qty) : '-'}
+                                                                                            </td>
+                                                                                            <td style={{ textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>
+                                                                                                {hs > 0 ? fmt(hs) : '-'}
+                                                                                            </td>
+                                                                                            <td style={{ textAlign: 'right', fontWeight: 600, fontVariantNumeric: 'tabular-nums' }}>{fmt(it.nilai)}</td>
+                                                                                        </tr>
+                                                                                    );
+                                                                                })}
                                                                             </tbody>
                                                                         </table>
                                                                     </div>

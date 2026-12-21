@@ -14,6 +14,7 @@ import { AKUN_BIAYA_PETTY_CASH, AKUN_MAP } from './pettyCashAccounts';
 import SearchableAkunBiayaSelect from './SearchableAkunBiayaSelect';
 
 const fmt = (v) => 'Rp ' + Number(v || 0).toLocaleString('id-ID');
+const fmtQty = (v) => Number(v ?? 1).toLocaleString('id-ID', { maximumFractionDigits: 2 });
 const fmtTgl = (s) => s ? new Date(s).toLocaleDateString('id-ID', { day: 'numeric', month: 'short', year: 'numeric' }) : '-';
 const fmtDT = (s) => {
     if (!s) return '-';
@@ -226,6 +227,79 @@ function StableFilterBar({ searchVal, onSearch, statusVal, onStatus, statusCfg, 
                     placeholder="Pilih Periode Tanggal"
                 />
                 {hasFilter && <button className="pc-filter-reset" onClick={onReset}>Reset</button>}
+            </div>
+        </div>
+    );
+}
+
+function LaporanItemsTable({
+    laporan,
+    totalLabel = 'Total Pengeluaran Riil',
+    showDiskon = true,
+    labelColor = '#475569',
+    wrapperStyle = { marginTop: 12 },
+}) {
+    const items = laporan?.items;
+    if (!items || items.length === 0) return null;
+
+    return (
+        <div style={wrapperStyle}>
+            <p style={{ fontSize: 12, fontWeight: 700, color: labelColor, textTransform: 'uppercase', letterSpacing: '0.04em', marginBottom: 6 }}>
+                Rincian Akun Biaya Pengeluaran:
+            </p>
+            <div className="pc-items-table-wrapper">
+                <table className="pc-items-table">
+                    <thead>
+                        <tr>
+                            <th style={{ width: '36px', textAlign: 'center' }}>No</th>
+                            <th style={{ width: '28%' }}>Akun Biaya</th>
+                            <th>Deskripsi Belanja</th>
+                            <th style={{ textAlign: 'right', width: '68px' }}>Qty</th>
+                            <th style={{ textAlign: 'right', width: '115px' }}>Harga Satuan</th>
+                            <th style={{ textAlign: 'right', width: '120px' }}>Nilai</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {items.map((it, idx) => {
+                            const hs = Number(it.harga_satuan || 0);
+                            return (
+                                <tr key={it.id || idx}>
+                                    <td style={{ textAlign: 'center', color: '#64748b', fontWeight: 600 }}>{idx + 1}</td>
+                                    <td>
+                                        <div className="pc-item-row-title">{it.kode_akun} - {it.nama_akun}</div>
+                                        {it.pos_biaya && <div className="pc-item-row-pos">{it.pos_biaya}</div>}
+                                    </td>
+                                    <td className="pc-item-row-desc">{it.deskripsi}</td>
+                                    <td className="pc-item-row-val" style={{ fontWeight: 600, fontVariantNumeric: 'tabular-nums' }}>
+                                        {it.qty !== undefined && it.qty !== null ? fmtQty(it.qty) : '-'}
+                                    </td>
+                                    <td className="pc-item-row-val" style={{ fontWeight: 600, fontVariantNumeric: 'tabular-nums' }}>
+                                        {hs > 0 ? fmt(hs) : '-'}
+                                    </td>
+                                    <td className="pc-item-row-val" style={{ fontVariantNumeric: 'tabular-nums' }}>{fmt(it.nilai)}</td>
+                                </tr>
+                            );
+                        })}
+                    </tbody>
+                    <tfoot>
+                        {showDiskon && Number(laporan.diskon) > 0 && (
+                            <>
+                                <tr className="pc-items-tfoot-subtotal">
+                                    <td colSpan={5} className="label">Subtotal Belanja</td>
+                                    <td className="val">{fmt(laporan.subtotal || (Number(laporan.nominal_digunakan) + Number(laporan.diskon)))}</td>
+                                </tr>
+                                <tr className="pc-items-tfoot-diskon">
+                                    <td colSpan={5} className="label">Potongan Diskon</td>
+                                    <td className="val">- {fmt(laporan.diskon)}</td>
+                                </tr>
+                            </>
+                        )}
+                        <tr className="pc-items-tfoot-total">
+                            <td colSpan={5} className="label">{totalLabel}</td>
+                            <td className="val">{fmt(laporan.nominal_digunakan)}</td>
+                        </tr>
+                    </tfoot>
+                </table>
             </div>
         </div>
     );
@@ -1353,6 +1427,48 @@ export default function PettyCash() {
 
         XLSX.utils.book_append_sheet(wb, ws, 'Daftar Petty Cash');
 
+        const itemRows = [];
+        let itemNo = 0;
+        dataToExport.forEach((item) => {
+            const items = item.laporan?.items || [];
+            if (items.length === 0) return;
+            const tglNota = item.laporan?.tanggal_nota ? fmtTgl(item.laporan.tanggal_nota) : fmtTgl(item.tanggal);
+            items.forEach((it) => {
+                itemNo += 1;
+                itemRows.push([
+                    itemNo,
+                    item.no_pengajuan || '-',
+                    fmtTgl(item.tanggal),
+                    tglNota,
+                    item.created_by_name || '-',
+                    item.created_by_unit || '-',
+                    PC_STATUS[item.status]?.label || item.status || '-',
+                    it.pos_biaya || '-',
+                    it.kode_akun || '-',
+                    it.nama_akun || '-',
+                    it.deskripsi || '-',
+                    Number(it.qty ?? 1),
+                    Number(it.harga_satuan || 0),
+                    Number(it.nilai || 0),
+                ]);
+            });
+        });
+
+        if (itemRows.length > 0) {
+            const itemHeaders = [
+                'No', 'No. Pengajuan', 'Tanggal Pengajuan', 'Tanggal Nota',
+                'Pemohon', 'Unit', 'Status', 'Pos Biaya', 'Kode Akun', 'Nama Akun',
+                'Deskripsi Item', 'Qty', 'Harga Satuan (Rp)', 'Nilai (Rp)'
+            ];
+            const wsItems = XLSX.utils.aoa_to_sheet([...titleRows, itemHeaders, ...itemRows]);
+            wsItems['!cols'] = [
+                { wch: 6 }, { wch: 18 }, { wch: 15 }, { wch: 15 },
+                { wch: 22 }, { wch: 16 }, { wch: 18 }, { wch: 22 }, { wch: 12 }, { wch: 24 },
+                { wch: 42 }, { wch: 9 }, { wch: 18 }, { wch: 18 }
+            ];
+            XLSX.utils.book_append_sheet(wb, wsItems, 'Rincian Item & Harga Satuan');
+        }
+
         const fileName = `Petty_Cash_${filterDari ? dateToStr(filterDari) : 'semua'}_sd_${filterSampai ? dateToStr(filterSampai) : 'kini'}.xlsx`;
         XLSX.writeFile(wb, fileName);
         showSuccess('Data petty cash berhasil diekspor ke Excel!');
@@ -1838,54 +1954,13 @@ export default function PettyCash() {
                                     </div>
                                 )}
                                 {modalDetail.laporan.items && modalDetail.laporan.items.length > 0 ? (
-                                    <div style={{ marginTop: 12 }}>
-                                        <p style={{ fontSize: 12, fontWeight: 700, color: '#475569', textTransform: 'uppercase', letterSpacing: '0.04em', marginBottom: 6 }}>
-                                            Rincian Akun Biaya Pengeluaran:
-                                        </p>
-                                        <div className="pc-items-table-wrapper">
-                                            <table className="pc-items-table">
-                                                <thead>
-                                                    <tr>
-                                                        <th style={{ width: '36px', textAlign: 'center' }}>No</th>
-                                                        <th style={{ width: '38%' }}>Akun Biaya</th>
-                                                        <th>Deskripsi Belanja</th>
-                                                        <th style={{ textAlign: 'right', width: '130px' }}>Nilai</th>
-                                                    </tr>
-                                                </thead>
-                                                <tbody>
-                                                    {modalDetail.laporan.items.map((it, idx) => (
-                                                        <tr key={it.id || idx}>
-                                                            <td style={{ textAlign: 'center', color: '#64748b', fontWeight: 600 }}>{idx + 1}</td>
-                                                            <td>
-                                                                <div className="pc-item-row-title">{it.kode_akun} - {it.nama_akun}</div>
-                                                                {it.pos_biaya && <div className="pc-item-row-pos">{it.pos_biaya}</div>}
-                                                            </td>
-                                                            <td className="pc-item-row-desc">{it.deskripsi}</td>
-                                                            <td className="pc-item-row-val">{fmt(it.nilai)}</td>
-                                                        </tr>
-                                                    ))}
-                                                </tbody>
-                                                <tfoot>
-                                                    {Number(modalDetail.laporan.diskon) > 0 && (
-                                                        <>
-                                                            <tr className="pc-items-tfoot-subtotal">
-                                                                <td colSpan={3} className="label">Subtotal Belanja</td>
-                                                                <td className="val">{fmt(modalDetail.laporan.subtotal || (Number(modalDetail.laporan.nominal_digunakan) + Number(modalDetail.laporan.diskon)))}</td>
-                                                            </tr>
-                                                            <tr className="pc-items-tfoot-diskon">
-                                                                <td colSpan={3} className="label">Potongan Diskon</td>
-                                                                <td className="val">- {fmt(modalDetail.laporan.diskon)}</td>
-                                                            </tr>
-                                                        </>
-                                                    )}
-                                                    <tr className="pc-items-tfoot-total">
-                                                        <td colSpan={3} className="label">Total Pengeluaran Riil</td>
-                                                        <td className="val">{fmt(modalDetail.laporan.nominal_digunakan)}</td>
-                                                    </tr>
-                                                </tfoot>
-                                            </table>
-                                        </div>
-                                    </div>
+                                    <LaporanItemsTable
+                                        laporan={modalDetail.laporan}
+                                        totalLabel="Total Pengeluaran Riil"
+                                        showDiskon
+                                        labelColor="#475569"
+                                        wrapperStyle={{ marginTop: 12 }}
+                                    />
                                 ) : (
                                     <InfoBlock label="Rincian Penggunaan" value={modalDetail.laporan.rincian} />
                                 )}
@@ -2473,54 +2548,13 @@ export default function PettyCash() {
                                     </div>
                                 )}
                                 {modalApprovalLaporan.laporan.items && modalApprovalLaporan.laporan.items.length > 0 ? (
-                                    <div style={{ marginBottom: 14 }}>
-                                        <p style={{ fontSize: 12, fontWeight: 700, color: '#94a3b8', textTransform: 'uppercase', letterSpacing: '0.04em', marginBottom: 6 }}>
-                                            Rincian Akun Biaya Pengeluaran:
-                                        </p>
-                                        <div className="pc-items-table-wrapper">
-                                            <table className="pc-items-table">
-                                                <thead>
-                                                    <tr>
-                                                        <th style={{ width: '36px', textAlign: 'center' }}>No</th>
-                                                        <th style={{ width: '38%' }}>Akun Biaya</th>
-                                                        <th>Deskripsi Belanja</th>
-                                                        <th style={{ textAlign: 'right', width: '130px' }}>Nilai</th>
-                                                    </tr>
-                                                </thead>
-                                                <tbody>
-                                                    {modalApprovalLaporan.laporan.items.map((it, idx) => (
-                                                        <tr key={it.id || idx}>
-                                                            <td style={{ textAlign: 'center', color: '#64748b', fontWeight: 600 }}>{idx + 1}</td>
-                                                            <td>
-                                                                <div className="pc-item-row-title">{it.kode_akun} - {it.nama_akun}</div>
-                                                                {it.pos_biaya && <div className="pc-item-row-pos">{it.pos_biaya}</div>}
-                                                            </td>
-                                                            <td className="pc-item-row-desc">{it.deskripsi}</td>
-                                                            <td className="pc-item-row-val">{fmt(it.nilai)}</td>
-                                                        </tr>
-                                                    ))}
-                                                </tbody>
-                                                <tfoot>
-                                                    {Number(modalApprovalLaporan.laporan.diskon) > 0 && (
-                                                        <>
-                                                            <tr className="pc-items-tfoot-subtotal">
-                                                                <td colSpan={3} className="label">Subtotal Belanja</td>
-                                                                <td className="val">{fmt(modalApprovalLaporan.laporan.subtotal || (Number(modalApprovalLaporan.laporan.nominal_digunakan) + Number(modalApprovalLaporan.laporan.diskon)))}</td>
-                                                            </tr>
-                                                            <tr className="pc-items-tfoot-diskon">
-                                                                <td colSpan={3} className="label">Potongan Diskon</td>
-                                                                <td className="val">- {fmt(modalApprovalLaporan.laporan.diskon)}</td>
-                                                            </tr>
-                                                        </>
-                                                    )}
-                                                    <tr className="pc-items-tfoot-total">
-                                                        <td colSpan={3} className="label">Total Pengeluaran Riil</td>
-                                                        <td className="val">{fmt(modalApprovalLaporan.laporan.nominal_digunakan)}</td>
-                                                    </tr>
-                                                </tfoot>
-                                            </table>
-                                        </div>
-                                    </div>
+                                    <LaporanItemsTable
+                                        laporan={modalApprovalLaporan.laporan}
+                                        totalLabel="Total Pengeluaran Riil"
+                                        showDiskon
+                                        labelColor="#94a3b8"
+                                        wrapperStyle={{ marginBottom: 14 }}
+                                    />
                                 ) : (
                                     <InfoBlock label="Rincian Penggunaan" value={modalApprovalLaporan.laporan.rincian} />
                                 )}
@@ -2637,44 +2671,13 @@ export default function PettyCash() {
                                             <p className={`pc-review-selisih-val${Number(modalKonfirmasi.laporan.selisih) > 0 ? '' : ' zero'}`}>{fmt(modalKonfirmasi.laporan.selisih)}</p>
                                         </div>
                                     )}
-                                    {modalKonfirmasi.laporan.items && modalKonfirmasi.laporan.items.length > 0 && (
-                                        <div style={{ marginTop: 12 }}>
-                                            <p style={{ fontSize: 12, fontWeight: 700, color: '#94a3b8', textTransform: 'uppercase', letterSpacing: '0.04em', marginBottom: 6 }}>
-                                                Rincian Akun Biaya Pengeluaran:
-                                            </p>
-                                            <div className="pc-items-table-wrapper">
-                                                <table className="pc-items-table">
-                                                    <thead>
-                                                        <tr>
-                                                            <th style={{ width: '36px', textAlign: 'center' }}>No</th>
-                                                            <th style={{ width: '38%' }}>Akun Biaya</th>
-                                                            <th>Deskripsi Belanja</th>
-                                                            <th style={{ textAlign: 'right', width: '130px' }}>Nilai</th>
-                                                        </tr>
-                                                    </thead>
-                                                    <tbody>
-                                                        {modalKonfirmasi.laporan.items.map((it, idx) => (
-                                                            <tr key={it.id || idx}>
-                                                                <td style={{ textAlign: 'center', color: '#64748b', fontWeight: 600 }}>{idx + 1}</td>
-                                                                <td>
-                                                                    <div className="pc-item-row-title">{it.kode_akun} - {it.nama_akun}</div>
-                                                                    {it.pos_biaya && <div className="pc-item-row-pos">{it.pos_biaya}</div>}
-                                                                </td>
-                                                                <td className="pc-item-row-desc">{it.deskripsi}</td>
-                                                                <td className="pc-item-row-val">{fmt(it.nilai)}</td>
-                                                            </tr>
-                                                        ))}
-                                                    </tbody>
-                                                    <tfoot>
-                                                        <tr className="pc-items-tfoot-total">
-                                                            <td colSpan={3} className="label">Total Digunakan</td>
-                                                            <td className="val">{fmt(modalKonfirmasi.laporan.nominal_digunakan)}</td>
-                                                        </tr>
-                                                    </tfoot>
-                                                </table>
-                                            </div>
-                                        </div>
-                                    )}
+                                    <LaporanItemsTable
+                                        laporan={modalKonfirmasi.laporan}
+                                        totalLabel="Total Digunakan"
+                                        showDiskon={false}
+                                        labelColor="#94a3b8"
+                                        wrapperStyle={{ marginTop: 12 }}
+                                    />
                                 </div>
                             )}
                             {error && <div className="pc-alert-err">{error}</div>}
