@@ -184,11 +184,11 @@ class SuratPesananViewSet(viewsets.ModelViewSet):
 
     @action(detail=False, methods=['get'])
     def approved_options(self, request):
-        """Daftar PO yang berstatus DISETUJUI dan belum pernah disetujui penerimaannya"""
+        """Daftar PO yang berstatus DISETUJUI dan belum memiliki GRN disetujui atau draft aktif"""
         pos = SuratPesanan.objects.filter(
             status=SuratPesanan.STATUS_DISETUJUI
         ).exclude(
-            penerimaan_list__status=Penerimaan.STATUS_DISETUJUI
+            penerimaan_list__status__in=[Penerimaan.STATUS_DISETUJUI, Penerimaan.STATUS_DRAFT]
         ).prefetch_related(
             'items__barang__satuan_dasar'
         ).order_by('-tanggal', '-id')[:100]
@@ -311,6 +311,19 @@ class PenerimaanViewSet(viewsets.ModelViewSet):
         try:
             grn = PurchasingService.approve_grn(grn, request.user)
             return Response(self.get_serializer(grn).data)
+        except ValidationError as e:
+            return Response({'error': str(e.message if hasattr(e, 'message') else e)}, status=status.HTTP_400_BAD_REQUEST)
+
+    @action(detail=True, methods=['post'])
+    def batal(self, request, pk=None):
+        from django.core.exceptions import PermissionDenied as DjangoPermissionDenied
+        grn = self.get_object()
+        alasan = (request.data.get('alasan_batal') or request.data.get('alasan') or '').strip()
+        try:
+            grn = PurchasingService.batal_grn(grn, request.user, alasan=alasan)
+            return Response(self.get_serializer(grn).data)
+        except DjangoPermissionDenied as e:
+            return Response({'error': str(e)}, status=status.HTTP_403_FORBIDDEN)
         except ValidationError as e:
             return Response({'error': str(e.message if hasattr(e, 'message') else e)}, status=status.HTTP_400_BAD_REQUEST)
 

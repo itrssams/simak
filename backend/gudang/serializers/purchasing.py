@@ -86,6 +86,21 @@ class SuratPesananSerializer(serializers.ModelSerializer):
         role = getattr(request.user, 'role', None)
         return role in ['koordinator', 'kepala_seksi', 'manajer', 'wakil_direktur', 'direktur']
 
+    def get_can_cancel(self, obj):
+        request = self.context.get('request')
+        if not request or not request.user or not request.user.is_authenticated:
+            return False
+        if obj.status == Penerimaan.STATUS_BATAL:
+            return False
+        if request.user.is_superuser or getattr(request.user, 'username', '') == 'super':
+            return True
+        role = getattr(request.user, 'role', None)
+        is_approver = role in ['koordinator', 'kepala_seksi', 'manajer', 'wakil_direktur', 'direktur']
+        has_logistik = bool(getattr(request.user, 'is_logistik', False))
+        if obj.status == Penerimaan.STATUS_DRAFT:
+            return is_approver or has_logistik or getattr(request.user, 'view_logistik', False) or obj.created_by_id == request.user.id
+        return is_approver or has_logistik
+
     def get_can_submit(self, obj):
         return obj.status == SuratPesanan.STATUS_DRAFT
 
@@ -128,6 +143,7 @@ class PenerimaanSerializer(serializers.ModelSerializer):
     created_by_nama = serializers.CharField(source='created_by.get_full_name', read_only=True)
     approved_by_nama = serializers.CharField(source='approved_by.get_full_name', read_only=True)
     can_approve = serializers.SerializerMethodField()
+    can_cancel = serializers.SerializerMethodField()
 
     class Meta:
         model = Penerimaan
@@ -140,7 +156,7 @@ class PenerimaanSerializer(serializers.ModelSerializer):
             'catatan', 'alasan_batal', 'items',
             'created_by', 'created_by_nama',
             'approved_by', 'approved_by_nama', 'approved_at',
-            'created_at', 'updated_at', 'can_approve'
+            'created_at', 'updated_at', 'can_approve', 'can_cancel'
         ]
 
     def get_can_approve(self, obj):
@@ -155,4 +171,19 @@ class PenerimaanSerializer(serializers.ModelSerializer):
             return False
         role = getattr(request.user, 'role', None)
         return role in ['koordinator', 'kepala_seksi', 'manajer', 'wakil_direktur', 'direktur']
+
+    def get_can_cancel(self, obj):
+        request = self.context.get('request')
+        if not request or not request.user or not request.user.is_authenticated:
+            return False
+        if obj.status == Penerimaan.STATUS_BATAL:
+            return False
+        if request.user.is_superuser or getattr(request.user, 'username', '') == 'super':
+            return True
+        role = getattr(request.user, 'role', None)
+        is_approver = role in ['koordinator', 'kepala_seksi', 'manajer', 'wakil_direktur', 'direktur']
+        has_logistik = bool(getattr(request.user, 'is_logistik', False))
+        if obj.status == Penerimaan.STATUS_DRAFT:
+            return is_approver or has_logistik or getattr(request.user, 'view_logistik', False) or obj.created_by_id == request.user.id
+        return is_approver or has_logistik
 

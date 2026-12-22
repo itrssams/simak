@@ -29,6 +29,7 @@ class PurchasingTestCase(TestCase):
             }
         )
         StokSaldo.objects.filter(barang=self.barang).delete()
+        StokLedger.objects.filter(barang=self.barang, reversal_of__isnull=False).delete()
         StokLedger.objects.filter(barang=self.barang).delete()
 
         self.user_maker, _ = User.objects.get_or_create(username='maker_gudang', defaults={'role': 'karyawan'})
@@ -38,6 +39,7 @@ class PurchasingTestCase(TestCase):
         Penerimaan.objects.filter(vendor_nama__icontains='PT TOKO ATK MAJU').delete()
         SuratPesanan.objects.filter(vendor_nama__icontains='PT TOKO ATK MAJU').delete()
         StokSaldo.objects.filter(barang=self.barang).delete()
+        StokLedger.objects.filter(barang=self.barang, reversal_of__isnull=False).delete()
         StokLedger.objects.filter(barang=self.barang).delete()
 
     def test_po_workflow_and_approval(self):
@@ -493,3 +495,119 @@ class PurchasingTestCase(TestCase):
         PurchasingService.reject_po(po, self.user_kasi, 'Ditolak test')
         blocked_rejected = client.put(f'/api/gudang/po/{po.id}/', update_payload, format='json')
         self.assertEqual(blocked_rejected.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_prevent_duplicate_grn_and_batal_approved_grn(self):
+        po = PurchasingService.create_po(
+            tanggal=timezone.now().date(),
+            vendor_nama='PT SUMBER JADI KEMASAN TEST',
+            items_data=[{
+                'barang': self.barang,
+                'kemasan': 'BOX',
+                'isi': Decimal('10'),
+                'qty_kemasan': Decimal('2'),  # 20 PCS
+                'harga_kemasan': Decimal('50000'),
+            }],
+            user=self.user_maker,
+        )
+        PurchasingService.submit_po(po, self.user_maker)
+        PurchasingService.approve_po(po, self.user_kasi)
+        po_item = po.items.first()
+
+        client = APIClient()
+        client.force_authenticate(user=self.user_maker)
+
+        payload = {
+            'tanggal': str(timezone.now().date()),
+            'po_id': po.id,
+            'vendor_nama': po.vendor_nama,
+            'metode_pembayaran': 'Tunai',
+            'items': [{
+                'barang': self.barang.id,
+                'po_item': po_item.id,
+                'kemasan': 'BOX',
+                'isi': 10,
+                'qty_kemasan': 2,
+                'harga_kemasan': 50000,
+            }],
+        }
+
+        # 1. Buat Draft GRN pertama -> sukses
+        res1 = client.post('/api/gudang/penerimaan/', payload, format='json')
+        self.assertEqual(res1.status_code, status.HTTP_201_CREATED)
+        grn1 = Penerimaan.objects.get(id=res1.data['id'])
+
+        # 2. PO yang sudah punya Draft GRN tidak lagi muncul di approved_options
+        opt_res = client.get('/api/gudang/po/approved_options/')
+        self.assertEqual(opt_res.status_code, status.HTTP_200_OK)
+        self.assertNotIn(po.id, [row['id'] for row in opt_res.data])
+
+        # 3. Coba buat Draft GRN kedua untuk PO yang sama -> ditolak 400
+        res2 = client.post('/api/gudang/penerimaan/', payload, format='json')
+        self.assertEqual(res2.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(po.penerimaan_list.filter(status=Penerimaan.STATUS_DRAFT).count(), 1)
+
+        # 4. Batalkan Draft GRN pertama -> PO muncul lagi di approved_options
+        batal_draft = client.post(f'/api/gudang/penerimaan/{grn1.id}/batal/', {'alasan_batal': 'Salah input'}, format='json')
+        self.assertEqual(batal_draft.status_code, status.HTTP_200_OK)
+        self.assertEqual(batal_draft.data['status'], Penerimaan.STATUS_BATAL)
+
+        opt_after_batal = client.get('/api/gudang/po/approved_options/')
+        self.assertIn(po.id, [row['id'] for row in opt_after_batal.data])
+
+        # 5. Buat GRN baru & setujui -> stok bertambah 20
+        res3 = client.post('/api/gudang/penerimaan/', payload, format='json')
+        self.assertEqual(res3.status_code, status.HTTP_201_CREATED)
+        grn3 = Penerimaan.objects.get(id=res3.data['id'])
+
+        kasi_client = APIClient()
+        kasi_client.force_authenticate(user=self.user_kasi)
+        app_res = kasi_client.post(f'/api/gudang/penerimaan/{grn3.id}/approve/')
+        self.assertEqual(app_res.status_code, status.HTTP_200_OK)
+
+        saldo = StokSaldo.objects.get(barang=self.barang, gudang=grn3.gudang)
+        self.assertEqual(saldo.qty, Decimal('20.000'))
+        po.refresh_from_db()
+        po_item.refresh_from_db()
+        self.assertEqual(po.status, SuratPesanan.STATUS_SELESAI)
+        self.assertEqual(po_item.qty_diterima, Decimal('20.000'))
+
+        # 5b. Jika masih ada draft lama untuk PO yg sudah selesai -> approve harus ditolak
+        stale_draft = Penerimaan.objects.create(
+            nomor='GRN-STALE-TEST',
+            po=po,
+            gudang=grn3.gudang,
+            tanggal=timezone.now().date(),
+            vendor_nama=po.vendor_nama,
+            status=Penerimaan.STATUS_DRAFT,
+            created_by=self.user_maker,
+        )
+        with self.assertRaises(ValidationError):
+            PurchasingService.approve_grn(stale_draft, self.user_kasi)
+        stale_draft.delete()
+
+        # 6. Batalkan GRN yang sudah disetujui -> stok kembali 0 via REV_IN, PO kembali DISETUJUI, qty_diterima=0
+        batal_ok = kasi_client.post(
+            f'/api/gudang/penerimaan/{grn3.id}/batal/',
+            {'alasan_batal': 'Pembatalan GRN ganda'},
+            format='json',
+        )
+        self.assertEqual(batal_ok.status_code, status.HTTP_200_OK)
+        self.assertEqual(batal_ok.data['status'], Penerimaan.STATUS_BATAL)
+
+        saldo.refresh_from_db()
+        po.refresh_from_db()
+        po_item.refresh_from_db()
+        self.assertEqual(saldo.qty, Decimal('0.000'))
+        self.assertEqual(po_item.qty_diterima, Decimal('0.000'))
+        self.assertEqual(po.status, SuratPesanan.STATUS_DISETUJUI)
+        self.assertTrue(
+            StokLedger.objects.filter(sumber_tipe='VOID', sumber_nomor=grn3.nomor, jenis='REV_IN').exists()
+        )
+
+        # 7. Pembatalan ulang ditolak 400
+        batal_again = kasi_client.post(
+            f'/api/gudang/penerimaan/{grn3.id}/batal/',
+            {'alasan_batal': 'Dobel'},
+            format='json',
+        )
+        self.assertEqual(batal_again.status_code, status.HTTP_400_BAD_REQUEST)

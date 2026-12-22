@@ -36,6 +36,23 @@ class PurchasingService:
         return True
 
     @staticmethod
+    def _check_grn_cancel_permission(user, grn):
+        if not user or not user.is_authenticated:
+            raise PermissionDenied("Pengguna harus login untuk membatalkan Penerimaan (GRN).")
+        if user.is_superuser or getattr(user, 'username', '') == 'super':
+            return True
+        role = getattr(user, 'role', None)
+        is_approver = role in ['koordinator', 'kepala_seksi', 'manajer', 'wakil_direktur', 'direktur']
+        has_logistik = bool(getattr(user, 'is_logistik', False))
+        if grn.status == Penerimaan.STATUS_DRAFT:
+            if is_approver or has_logistik or getattr(user, 'view_logistik', False) or grn.created_by_id == user.id:
+                return True
+            raise PermissionDenied("Hanya pembuat dokumen, petugas logistik, atau Koordinator yang dapat membatalkan Draft GRN.")
+        if is_approver or has_logistik:
+            return True
+        raise PermissionDenied("Hanya petugas Logistik, Koordinator ke atas, atau Superuser yang dapat membatalkan GRN yang sudah disetujui.")
+
+    @staticmethod
     def _check_draft_editor_permission(user, creator):
         if not user or not user.is_authenticated:
             raise PermissionDenied("Pengguna harus login untuk mengedit Draft PO.")
@@ -219,6 +236,19 @@ class PurchasingService:
                    gudang=None, vendor_id=None, no_faktur='', tgl_jatuh_tempo=None,
                    metode_pembayaran='Kredit', kirim_keuangan=False, catatan='', tutup_po=True,
                    diskon_items=None, ppn_persen=0, ppn_nominal=None):
+        if po is not None:
+            po = SuratPesanan.objects.select_for_update().get(pk=po.pk)
+            if po.status != SuratPesanan.STATUS_DISETUJUI:
+                raise ValidationError(
+                    f"Surat Pesanan {po.nomor} sudah berstatus {po.get_status_display()} dan tidak dapat dibuatkan penerimaan baru."
+                )
+            existing_draft = po.penerimaan_list.filter(status=Penerimaan.STATUS_DRAFT).order_by('id').first()
+            if existing_draft:
+                raise ValidationError(
+                    f"Surat Pesanan {po.nomor} sudah memiliki Draft Penerimaan ({existing_draft.nomor}). "
+                    f"Setujui atau batalkan draft tersebut terlebih dahulu sebelum membuat penerimaan baru."
+                )
+
         tahun = tanggal.year if hasattr(tanggal, 'year') else timezone.now().year
         nomor = NumberingSequence.get_next('GRN', tahun=tahun, width=5)
 
@@ -264,6 +294,18 @@ class PurchasingService:
             if qty_kemasan <= 0:
                 raise ValidationError(f"Jumlah penerimaan untuk {barang.nama} harus lebih dari 0.")
 
+            if po_item is not None:
+                po_item = SuratPesananItem.objects.select_for_update().get(pk=po_item.pk)
+                sisa_dasar = (po_item.qty_dasar or Decimal('0.000')) - (po_item.qty_diterima or Decimal('0.000'))
+                qty_dasar_masuk = qty_kemasan * (isi if isi > 0 else Decimal('1.000'))
+                if sisa_dasar <= Decimal('0.000'):
+                    raise ValidationError(f"Item {barang.nama} pada {po.nomor if po else 'PO'} sudah diterima seluruhnya.")
+                if qty_dasar_masuk > sisa_dasar:
+                    raise ValidationError(
+                        f"Jumlah penerimaan untuk {barang.nama} ({qty_dasar_masuk} {barang.satuan_dasar.kode}) "
+                        f"melebihi sisa pesanan PO ({sisa_dasar} {barang.satuan_dasar.kode})."
+                    )
+
             pi = PenerimaanItem.objects.create(
                 penerimaan=grn,
                 po_item=po_item,
@@ -294,14 +336,35 @@ class PurchasingService:
     @classmethod
     @transaction.atomic
     def approve_grn(cls, grn, user):
+        grn = Penerimaan.objects.select_for_update().get(pk=grn.pk)
         if grn.status != Penerimaan.STATUS_DRAFT:
             raise ValidationError("Hanya Penerimaan berstatus Draft yang dapat disetujui.")
 
         cls._check_approver_permission(user, grn.created_by)
 
+        po = None
+        if grn.po_id:
+            po = SuratPesanan.objects.select_for_update().get(pk=grn.po_id)
+            if po.status != SuratPesanan.STATUS_DISETUJUI:
+                raise ValidationError(
+                    f"Surat Pesanan {po.nomor} sudah berstatus {po.get_status_display()} "
+                    f"(kemungkinan sudah diproses melalui penerimaan lain)."
+                )
+
         items = list(grn.items.select_related('barang', 'po_item').all())
         if not items:
             raise ValidationError("Penerimaan tidak memiliki item barang.")
+
+        if po:
+            for item in items:
+                if item.po_item_id:
+                    po_item = SuratPesananItem.objects.select_for_update().get(pk=item.po_item_id)
+                    sisa_dasar = (po_item.qty_dasar or Decimal('0.000')) - (po_item.qty_diterima or Decimal('0.000'))
+                    if item.qty_dasar > sisa_dasar:
+                        raise ValidationError(
+                            f"Tidak dapat menyetujui {grn.nomor}: jumlah {item.barang.nama} ({item.qty_dasar}) "
+                            f"melebihi sisa pesanan PO {po.nomor} ({sisa_dasar})."
+                        )
 
         grn.recalculate_total()
 
@@ -374,4 +437,94 @@ class PurchasingService:
         from keuangan.services import AutoPostingService
         AutoPostingService.post_grn_approved(grn, user=user)
 
+        return grn
+
+    @classmethod
+    @transaction.atomic
+    def batal_grn(cls, grn, user, alasan=''):
+        """
+        Membatalkan Penerimaan (GRN) baik berstatus DRAFT maupun DISETUJUI:
+        - Jika DRAFT: ubah status menjadi BATAL beserta alasan.
+        - Jika DISETUJUI: buat mutasi reversal REV_IN di StokLedger (menarik kembali stok & nilai),
+          kurangi po_item.qty_diterima, sinkronkan status PO bila perlu, dan balik Jurnal/Utang terkait.
+        """
+        grn = Penerimaan.objects.select_for_update().get(pk=grn.pk)
+        if grn.status == Penerimaan.STATUS_BATAL:
+            raise ValidationError("Penerimaan (GRN) ini sudah dibatalkan sebelumnya.")
+
+        cls._check_grn_cancel_permission(user, grn)
+
+        alasan_clean = str(alasan or '').strip()
+        if not alasan_clean:
+            raise ValidationError("Alasan pembatalan penerimaan (GRN) wajib diisi.")
+
+        po = SuratPesanan.objects.select_for_update().get(pk=grn.po_id) if grn.po_id else None
+
+        if grn.status == Penerimaan.STATUS_DISETUJUI:
+            from gudang.models import StokLedger
+            from keuangan.models import UtangSupplier
+            from keuangan.services import AutoPostingService
+
+            utang_filters = UtangSupplier.objects.filter(
+                app_siaga_faktur_id=f'GRN-{grn.id}',
+                sumber=UtangSupplier.SUMBER_LOGISTIK,
+            )
+            if grn.utang_supplier_id:
+                utang_filters = UtangSupplier.objects.filter(id=grn.utang_supplier_id) | utang_filters
+            linked_utang = list(utang_filters.distinct())
+            for ut in linked_utang:
+                if ut.status not in (UtangSupplier.STATUS_BELUM_DIBAYAR, UtangSupplier.STATUS_DIBATALKAN):
+                    raise ValidationError(
+                        f"Tidak dapat membatalkan {grn.nomor} karena catatan utang supplier ({ut.nomor_faktur}) "
+                        f"sudah berstatus {ut.get_status_display()}."
+                    )
+
+            ledgers = list(
+                StokLedger.objects.select_for_update()
+                .filter(sumber_tipe='GRN', sumber_id=str(grn.id), jenis='IN')
+                .order_by('id')
+            )
+            for ledger in ledgers:
+                if not ledger.reversed_by.exists():
+                    StockService.record_reversal(ledger, alasan=alasan_clean, user=user)
+
+            for item in grn.items.select_related('po_item').all():
+                if item.po_item_id:
+                    po_item = SuratPesananItem.objects.select_for_update().get(pk=item.po_item_id)
+                    po_item.qty_diterima = max(
+                        Decimal('0.000'),
+                        (po_item.qty_diterima or Decimal('0.000')) - (item.qty_dasar or Decimal('0.000')),
+                    )
+                    po_item.save(update_fields=['qty_diterima'])
+
+            if po and po.status == SuratPesanan.STATUS_SELESAI:
+                other_closed = po.penerimaan_list.filter(
+                    status=Penerimaan.STATUS_DISETUJUI,
+                    tutup_po=True,
+                ).exclude(pk=grn.pk).exists()
+                all_fulfilled = all(
+                    (it.qty_diterima or Decimal('0.000')) >= (it.qty_dasar or Decimal('0.000'))
+                    for it in po.items.all()
+                )
+                if not other_closed and not all_fulfilled:
+                    po.status = SuratPesanan.STATUS_DISETUJUI
+                    po.save(update_fields=['status', 'updated_at'])
+
+            AutoPostingService._try_reverse_existing_journal(
+                source_type='gudang.Penerimaan',
+                source_id=grn.id,
+                user=user,
+                alasan=alasan_clean,
+            )
+            for ut in linked_utang:
+                if ut.status == UtangSupplier.STATUS_BELUM_DIBAYAR:
+                    ut.status = UtangSupplier.STATUS_DIBATALKAN
+                    ut.alasan_batal = alasan_clean
+                    ut.dibatalkan_by = user if getattr(user, 'is_authenticated', False) else None
+                    ut.dibatalkan_at = timezone.now()
+                    ut.save(update_fields=['status', 'alasan_batal', 'dibatalkan_by', 'dibatalkan_at', 'updated_at'])
+
+        grn.status = Penerimaan.STATUS_BATAL
+        grn.alasan_batal = alasan_clean
+        grn.save(update_fields=['status', 'alasan_batal', 'updated_at'])
         return grn

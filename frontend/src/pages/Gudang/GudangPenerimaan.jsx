@@ -10,6 +10,7 @@ import {
     Trash2,
     X,
     Check,
+    Ban,
     PackageCheck,
     ChevronDown
 } from 'lucide-react';
@@ -47,8 +48,9 @@ export default function GudangPenerimaan({ heroActionsTarget = null }) {
     const [showDetailModal, setShowDetailModal] = useState(false);
     const [selectedGRN, setSelectedGRN] = useState(null);
 
-    // Confirmation Modal State (Approve GRN)
+    // Confirmation Modal State (Approve / Batal GRN)
     const [confirmAction, setConfirmAction] = useState(null);
+    const [confirmAlasan, setConfirmAlasan] = useState('');
     const [confirmSubmitting, setConfirmSubmitting] = useState(false);
 
     // Form state
@@ -278,6 +280,7 @@ export default function GudangPenerimaan({ heroActionsTarget = null }) {
 
     const handleSubmitGRN = async (e) => {
         e.preventDefault();
+        if (saving) return;
         if (!formPOId) {
             toast.error('Wajib memilih Surat Pesanan (SPB / PO) yang telah disetujui.');
             return;
@@ -369,6 +372,7 @@ export default function GudangPenerimaan({ heroActionsTarget = null }) {
     };
 
     const handleActionApprove = (grn) => {
+        setConfirmAlasan('');
         setConfirmAction({
             type: 'APPROVE',
             grn,
@@ -381,19 +385,50 @@ export default function GudangPenerimaan({ heroActionsTarget = null }) {
         });
     };
 
+    const handleActionBatal = (grn) => {
+        const isApproved = grn.status === 'DISETUJUI';
+        setConfirmAlasan('');
+        setConfirmAction({
+            type: 'BATAL',
+            grn,
+            title: isApproved ? 'Batalkan & Tarik Balik Stok GRN' : 'Batalkan Draft Penerimaan (GRN)',
+            subtitle: `${grn.nomor} • ${grn.vendor_nama}`,
+            message: isApproved
+                ? `Apakah Anda yakin ingin membatalkan Penerimaan ${grn.nomor} senilai ${formatMoney(grn.total_nilai)}?\n\nSetelah dibatalkan:\n1. Mutasi pembalik (REV_IN) dicatat di Buku Besar untuk mengurangi stok kembali.\n2. Jumlah diterima pada SPB / PO dan jurnal/utang terkait (jika ada) otomatis disinkronkan balik.`
+                : `Apakah Anda yakin ingin membatalkan Draft Penerimaan ${grn.nomor}? SPB / PO terkait akan tersedia kembali untuk diinput penerimaan.`,
+            btnText: isApproved ? 'Batalkan GRN & Tarik Stok' : 'Batalkan Draft GRN',
+            btnColor: 'danger',
+            icon: <Ban size={20} />
+        });
+    };
+
     const handleExecuteConfirmAction = async () => {
-        if (!confirmAction || !confirmAction.grn) return;
-        const { grn } = confirmAction;
+        if (confirmSubmitting || !confirmAction || !confirmAction.grn) return;
+        const { grn, type } = confirmAction;
+
+        if (type === 'BATAL' && !confirmAlasan.trim()) {
+            toast.error('Alasan pembatalan wajib diisi.');
+            return;
+        }
 
         setConfirmSubmitting(true);
         try {
-            await api.post(`/gudang/penerimaan/${grn.id}/approve/`);
-            toast.success(`Penerimaan ${grn.nomor} berhasil DISETUJUI. Stok telah bertambah!`);
+            if (type === 'BATAL') {
+                await api.post(`/gudang/penerimaan/${grn.id}/batal/`, {
+                    alasan_batal: confirmAlasan.trim(),
+                });
+                toast.success(`Penerimaan ${grn.nomor} berhasil DIBATALKAN.`);
+            } else {
+                await api.post(`/gudang/penerimaan/${grn.id}/approve/`);
+                toast.success(`Penerimaan ${grn.nomor} berhasil DISETUJUI. Stok telah bertambah!`);
+            }
             setConfirmAction(null);
+            setConfirmAlasan('');
             fetchGRNs();
+            fetchApprovedPOs();
         } catch (err) {
-            console.error('Approve GRN failed', err);
-            const msg = err.response?.data?.error || 'Gagal menyetujui Penerimaan.';
+            console.error(`${type} GRN failed`, err);
+            const msg = err.response?.data?.error || (type === 'BATAL' ? 'Gagal membatalkan Penerimaan.' : 'Gagal menyetujui Penerimaan.');
             toast.error(String(msg));
         } finally {
             setConfirmSubmitting(false);
@@ -575,6 +610,16 @@ export default function GudangPenerimaan({ heroActionsTarget = null }) {
                                                             title="Setujui Penerimaan & Tambah Stok"
                                                         >
                                                             <Check size={14} />
+                                                        </button>
+                                                    )}
+                                                    {!isBatal && (grn.can_cancel || isSuper) && (
+                                                        <button
+                                                            type="button"
+                                                            className="gdg-brg-icon-btn danger"
+                                                            onClick={() => handleActionBatal(grn)}
+                                                            title={isDisetujui ? 'Batalkan GRN & Tarik Balik Stok' : 'Batalkan Draft Penerimaan'}
+                                                        >
+                                                            <Ban size={14} />
                                                         </button>
                                                     )}
                                                 </div>
@@ -1122,6 +1167,11 @@ export default function GudangPenerimaan({ heroActionsTarget = null }) {
                                     <div className="gdg-po-confirm-val">{selectedGRN.metode_pembayaran}</div>
                                 </div>
                             </div>
+                            {selectedGRN.status === 'BATAL' && selectedGRN.alasan_batal && (
+                                <div className="gdg-grn-hint warn" style={{ marginBottom: '12px', padding: '8px 12px', borderRadius: '8px', background: 'rgba(244,63,94,0.08)', border: '1px solid rgba(244,63,94,0.25)' }}>
+                                    <strong>Dibatalkan:</strong> {selectedGRN.alasan_batal}
+                                </div>
+                            )}
 
                             <div className="gdg-table-wrap gdg-table-borderless">
                                 <table className="gdg-table gdg-table-stripe">
@@ -1225,19 +1275,34 @@ export default function GudangPenerimaan({ heroActionsTarget = null }) {
                             >
                                 Tutup
                             </button>
-                            {selectedGRN.status === 'DRAFT' && (selectedGRN.can_approve || isSuper) && (
-                                <button
-                                    type="button"
-                                    className="gdg-btn-stripe success"
-                                    onClick={() => {
-                                        setShowDetailModal(false);
-                                        handleActionApprove(selectedGRN);
-                                    }}
-                                >
-                                    <Check size={14} />
-                                    <span>Setujui Penerimaan &amp; Tambah Stok</span>
-                                </button>
-                            )}
+                            <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+                                {selectedGRN.status !== 'BATAL' && (selectedGRN.can_cancel || isSuper) && (
+                                    <button
+                                        type="button"
+                                        className="gdg-btn-stripe danger"
+                                        onClick={() => {
+                                            setShowDetailModal(false);
+                                            handleActionBatal(selectedGRN);
+                                        }}
+                                    >
+                                        <Ban size={14} />
+                                        <span>{selectedGRN.status === 'DISETUJUI' ? 'Batalkan & Tarik Stok' : 'Batalkan Draft'}</span>
+                                    </button>
+                                )}
+                                {selectedGRN.status === 'DRAFT' && (selectedGRN.can_approve || isSuper) && (
+                                    <button
+                                        type="button"
+                                        className="gdg-btn-stripe success"
+                                        onClick={() => {
+                                            setShowDetailModal(false);
+                                            handleActionApprove(selectedGRN);
+                                        }}
+                                    >
+                                        <Check size={14} />
+                                        <span>Setujui Penerimaan &amp; Tambah Stok</span>
+                                    </button>
+                                )}
+                            </div>
                         </div>
                     </div>
                 </div>,
@@ -1292,22 +1357,35 @@ export default function GudangPenerimaan({ heroActionsTarget = null }) {
                                     </strong>
                                 </div>
                             </div>
+
+                            {confirmAction.type === 'BATAL' && (
+                                <div className="gdg-form-group" style={{ marginBottom: 0 }}>
+                                    <label>Alasan Pembatalan *</label>
+                                    <textarea
+                                        rows={2}
+                                        value={confirmAlasan}
+                                        onChange={(e) => setConfirmAlasan(e.target.value)}
+                                        placeholder="Contoh: Penerimaan terbuat ganda / salah input kuantitas..."
+                                        disabled={confirmSubmitting}
+                                    />
+                                </div>
+                            )}
                         </div>
 
                         <div className="gdg-modal-foot">
                             <button
                                 type="button"
                                 className="gdg-btn-stripe secondary"
-                                onClick={() => setConfirmAction(null)}
+                                onClick={() => { setConfirmAction(null); setConfirmAlasan(''); }}
                                 disabled={confirmSubmitting}
                             >
-                                Batal
+                                Tutup
                             </button>
                             <button
                                 type="button"
-                                className="gdg-btn-stripe success"
+                                className={`gdg-btn-stripe ${confirmAction.btnColor || 'success'}`}
                                 onClick={handleExecuteConfirmAction}
-                                disabled={confirmSubmitting}
+                                disabled={confirmSubmitting || (confirmAction.type === 'BATAL' && !confirmAlasan.trim())}
                             >
                                 {confirmSubmitting ? 'Memproses...' : confirmAction.btnText}
                             </button>
