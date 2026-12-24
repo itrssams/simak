@@ -287,14 +287,10 @@ export default function DaftarKunjunganInvoice() {
     const openInvoiceDialog = () => {
         if (!validateInvoiceSelection()) return;
         const uniquePembiayaan = [...new Set(selectedRows.map((row) => String(row.id_pembiayaan || '')))];
-        const isCobDetected = selectedRows.some((row) => {
-            const name = String(row.nama_pembiayaan || '').toUpperCase();
-            return name.includes('COB') || name.includes('BPJS');
-        });
         setInvoiceForm({
             ...createEmptyInvoiceForm(),
             id_pembiayaan: uniquePembiayaan.length === 1 ? uniquePembiayaan[0] : '',
-            is_cob: isCobDetected,
+            is_cob: false,
         });
         setNewPembiayaanOpen(false);
         setNewPembiayaan({ nama: '', alamat: '' });
@@ -696,7 +692,20 @@ export default function DaftarKunjunganInvoice() {
                             </div>
                             <div className="dki-form-grid">
                                 <div className="dki-field span-2">
-                                    <span>Pembiayaan Invoice</span>
+                                    <div className="dki-field-label-row">
+                                        <span>Pembiayaan Invoice</span>
+                                        <button
+                                            className="dki-link-btn"
+                                            type="button"
+                                            onClick={() => {
+                                                setNewPembiayaanOpen((open) => !open);
+                                                setInvoiceForm((prev) => ({ ...prev, id_pembiayaan: '' }));
+                                            }}
+                                            disabled={creating}
+                                        >
+                                            {newPembiayaanOpen ? 'Pilih dari daftar pembiayaan' : '+ Buat pembiayaan baru'}
+                                        </button>
+                                    </div>
                                     <SearchablePembiayaanSelect
                                         options={invoicePembiayaanOptions}
                                         value={invoiceForm.id_pembiayaan}
@@ -708,51 +717,40 @@ export default function DaftarKunjunganInvoice() {
                                         disabled={newPembiayaanOpen}
                                     />
                                     <small className="dki-field-help">
-                                        Invoice akan dialokasikan ke pembiayaan yang dipilih di sini, meski pembiayaan asal kunjungannya berbeda.
+                                        Invoice dialokasikan ke pembiayaan yang dipilih di sini meski asal kunjungannya berbeda.
                                     </small>
                                 </div>
-                                <div className="dki-new-pembiayaan span-2">
-                                    <button
-                                        className="dki-link-btn"
-                                        type="button"
-                                        onClick={() => {
-                                            setNewPembiayaanOpen((open) => !open);
-                                            setInvoiceForm((prev) => ({ ...prev, id_pembiayaan: '' }));
-                                        }}
-                                        disabled={creating}
-                                    >
-                                        {newPembiayaanOpen ? 'Pilih dari daftar pembiayaan' : '+ Buat pembiayaan baru'}
-                                    </button>
-                                    {newPembiayaanOpen && (
+                                {newPembiayaanOpen && (
+                                    <div className="dki-new-pembiayaan span-2">
                                         <div className="dki-new-pembiayaan-grid">
-                                            <label className="dki-field span-2">
-                                                <span>Nama Pembiayaan</span>
+                                            <label className="dki-field">
+                                                <span>Nama Pembiayaan Baru</span>
                                                 <input
                                                     value={newPembiayaan.nama}
                                                     onChange={(e) => setNewPembiayaan((prev) => ({ ...prev, nama: e.target.value }))}
                                                     placeholder="Nama pembiayaan baru"
                                                 />
                                             </label>
-                                            <label className="dki-field span-2">
-                                                <span>Alamat</span>
+                                            <label className="dki-field">
+                                                <span>Alamat (Opsional)</span>
                                                 <input
                                                     value={newPembiayaan.alamat}
                                                     onChange={(e) => setNewPembiayaan((prev) => ({ ...prev, alamat: e.target.value }))}
-                                                    placeholder="Opsional"
+                                                    placeholder="Alamat perusahaan / asuransi"
                                                 />
                                             </label>
                                         </div>
-                                    )}
-                                </div>
-                                <label className="dki-field span-2">
+                                    </div>
+                                )}
+                                <label className="dki-field">
                                     <span>No. Invoice (Opsional)</span>
                                     <input
                                         value={invoiceForm.nomor_faktur || ''}
                                         onChange={(e) => setInvoiceForm((prev) => ({ ...prev, nomor_faktur: e.target.value }))}
-                                        placeholder="Kosongkan untuk nomor otomatis (misal: 260511-A untuk susulan/revisi)"
+                                        placeholder="Otomatis (cth: 260511-A)"
                                     />
                                     <small className="dki-field-help">
-                                        Kosongkan agar nomor urut otomatis. Isi manual hanya untuk invoice susulan/revisi seperti 260511-A.
+                                        Kosongkan untuk nomor otomatis.
                                     </small>
                                 </label>
                                 <label className="dki-field">

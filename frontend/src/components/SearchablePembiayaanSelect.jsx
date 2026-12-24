@@ -185,6 +185,7 @@ export default function SearchablePembiayaanSelect({
                 <Search size={15} />
                 <input
                     ref={inputRef}
+                    className="pbiaya-select-input"
                     value={open ? query : selectedOption?.label || ''}
                     placeholder={selectedOption ? '' : placeholder}
                     disabled={disabled}

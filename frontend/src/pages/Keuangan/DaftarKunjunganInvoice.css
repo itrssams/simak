@@ -926,7 +926,14 @@ select.dki-select {
   font-size: 10.5px;
 }
 
-.dki-field input {
+.dki-field-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.dki-field input:not([type="checkbox"]) {
   height: 28px;
   border: 1px solid rgba(226, 232, 240, .9);
   border-radius: 6px;
@@ -939,7 +946,7 @@ select.dki-select {
   transition: .18s ease;
 }
 
-.dki-field input:focus {
+.dki-field input:not([type="checkbox"]):focus {
   border-color: var(--inv-primary, #6366f1);
   background: white;
   box-shadow: 0 0 0 3px rgba(99, 102, 241, .12);
@@ -983,11 +990,26 @@ select.dki-select {
   cursor: not-allowed;
 }
 
+.dki-field .pbiaya-select-control input {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  padding: 0;
+  height: 100%;
+  box-shadow: none;
+}
+
+.dki-field .pbiaya-select-control input:focus {
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
 .dki-new-pembiayaan-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
-  margin-top: 8px;
+  margin-top: 2px;
 }
 
 .dki-modal-actions {
@@ -1433,7 +1455,14 @@ select.dki-select {
   border-color: rgba(99, 102, 241, 0.3) !important;
 }
 
-[data-theme="dark"] .dki-field input {
+[data-theme="dark"] .dki-field-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.dki-field input:not([type="checkbox"]) {
   background: #1e293b !important;
   border-color: #334155 !important;
   color: #f8fafc !important;

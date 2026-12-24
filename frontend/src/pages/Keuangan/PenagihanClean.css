@@ -1273,10 +1273,15 @@
 ) .pbiaya-select-control input {
   height: 100% !important;
   min-height: 0 !important;
+  border: none !important;
+  border-radius: 0 !important;
+  padding: 0 !important;
   font-size: 13px !important;
   font-weight: 500 !important;
   color: var(--pen-text) !important;
   background: transparent !important;
+  background-color: transparent !important;
+  box-shadow: none !important;
 }
 
 :is(
@@ -2500,6 +2505,18 @@
   zoom: 1 !important;
 }
 
+.dki-modal-backdrop .dki-modal {
+  max-height: calc(100vh - 32px) !important;
+  max-height: calc(100dvh - 32px) !important;
+  display: flex !important;
+  flex-direction: column !important;
+  overflow: hidden !important;
+}
+
+.dki-modal-backdrop .dki-create-modal {
+  width: min(620px, 94vw) !important;
+}
+
 [data-theme="dark"] :is(
   .dki-modal-backdrop .dki-modal-head,
   .pen-modal-backdrop .inv-modal-head,
@@ -2533,7 +2550,7 @@
   box-shadow: none !important;
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
-  padding: 16px 20px !important;
+  padding: 13px 18px !important;
 }
 
 [data-theme="dark"] :is(
@@ -2699,12 +2716,31 @@
   background-image: none !important;
   border-radius: 0 !important;
   color: var(--pen-text) !important;
-  padding: 18px 20px !important;
+  padding: 14px 18px !important;
+}
+
+.dki-modal-backdrop .dki-create-body,
+.dki-modal-backdrop .dki-detail-body {
+  flex: 1 1 auto !important;
+  min-height: 0 !important;
+  max-height: none !important;
+  overflow-y: auto !important;
+}
+
+.dki-modal-backdrop .dki-create-summary {
+  margin-bottom: 12px !important;
+}
+
+.dki-modal-backdrop .dki-field-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
 }
 
 /* Modal Inputs & Textareas (36px inputs, border-radius: 6px, #181b23 dark / #ffffff light) */
 [data-theme="dark"] :is(
-  .dki-modal-backdrop .dki-field input,
+  .dki-modal-backdrop .dki-field input:not(.pbiaya-select-input):not([type="checkbox"]),
   .pen-modal-backdrop input.inv-input,
   .pen-modal-backdrop textarea.inv-input,
   .ap-modal-backdrop input.ap-input,
@@ -2714,7 +2750,7 @@
   .mp-modal-overlay .mp-search-mini
 ),
 :is(
-  .dki-modal-backdrop .dki-field input,
+  .dki-modal-backdrop .dki-field input:not(.pbiaya-select-input):not([type="checkbox"]),
   .pen-modal-backdrop input.inv-input,
   .pen-modal-backdrop textarea.inv-input,
   .ap-modal-backdrop input.ap-input,
@@ -2734,7 +2770,7 @@
 }
 
 :is(
-  .dki-modal-backdrop .dki-field input,
+  .dki-modal-backdrop .dki-field input:not(.pbiaya-select-input):not([type="checkbox"]),
   .pen-modal-backdrop input.inv-input,
   .ap-modal-backdrop input.ap-input,
   .mp-modal-overlay input.mp-input,
@@ -2746,13 +2782,25 @@
 }
 
 :is(
-  .dki-modal-backdrop .dki-field input:focus,
+  .dki-modal-backdrop .dki-field input:not(.pbiaya-select-input):not([type="checkbox"]):focus,
   .pen-modal-backdrop .inv-input:focus,
   .ap-modal-backdrop .ap-input:focus,
   .mp-modal-overlay .mp-input:focus
 ) {
   border-color: #635bff !important;
   box-shadow: 0 0 0 3px rgba(99, 91, 255, 0.15) !important;
+}
+
+.dki-modal-backdrop .dki-field .pbiaya-select-control input,
+[data-theme="dark"] .dki-modal-backdrop .dki-field .pbiaya-select-control input {
+  border: none !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+  background-color: transparent !important;
+  box-shadow: none !important;
+  height: 100% !important;
+  min-height: 0 !important;
+  padding: 0 !important;
 }
 
 [data-theme="dark"] :is(
@@ -3072,7 +3120,7 @@
   box-shadow: none !important;
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
-  padding: 16px 20px !important;
+  padding: 13px 18px !important;
 }
 
 [data-theme="dark"] .pen-modal-backdrop .inv-detail-title,
@@ -3939,7 +3987,7 @@
   border-top: 1px solid var(--gdg-border) !important;
   border-radius: 0 !important;
   box-shadow: none !important;
-  padding: 14px 20px !important;
+  padding: 12px 18px !important;
   margin: 0 !important;
   display: flex !important;
   align-items: center !important;
@@ -4954,7 +5002,7 @@
   border-top: 1px solid var(--gdg-border) !important;
   border-radius: 0 !important;
   box-shadow: none !important;
-  padding: 14px 20px !important;
+  padding: 12px 18px !important;
   margin: 0 !important;
   display: flex !important;
   align-items: center !important;
@@ -4970,7 +5018,7 @@
   border-top: 1px solid var(--gdg-border) !important;
   border-radius: 0 !important;
   box-shadow: none !important;
-  padding: 14px 20px !important;
+  padding: 12px 18px !important;
   margin: 0 !important;
   display: flex !important;
   align-items: center !important;
