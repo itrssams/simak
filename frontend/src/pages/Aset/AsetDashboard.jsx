@@ -6,7 +6,7 @@ import { useAuth } from '../../context/AuthContext';
 import './Aset.css';
 import AsetFormModal from './AsetFormModal';
 import UpdateKelayakanModal from './UpdateKelayakanModal';
-import { isAsetManagerUser, canVerifyAsetUser, isFinancialViewerUser } from './asetPermissions';
+import { isAsetManagerUser, isFinancialViewerUser } from './asetPermissions';
 
 export default function AsetDashboard() {
     const { user } = useAuth();
@@ -20,7 +20,6 @@ export default function AsetDashboard() {
     const [selectedAsetForUpdate, setSelectedAsetForUpdate] = useState(null);
 
     const isAsetAdmin = isAsetManagerUser(user);
-    const canVerifyAset = canVerifyAsetUser(user);
     const isFinancialViewer = isFinancialViewerUser(user);
 
     useEffect(() => {
@@ -56,11 +55,6 @@ export default function AsetDashboard() {
     const totalAsetCount = Number(summary?.total_aset || 0);
     const perluTindakanCount = Number(summary?.perlu_tindakan_count || 0);
     const belumLengkapCount = Number(summary?.belum_lengkap_count || 0);
-    const menungguVerifCount = Number(summary?.menunggu_verifikasi_count || 0);
-    const ditolakCount = Number(summary?.ditolak_count || 0);
-    const pmOverdueCount = Number(summary?.pemeliharaan_overdue_count || 0);
-    const pmDueSoonCount = Number(summary?.pemeliharaan_due_soon_count || 0);
-    const kalibrasiUnscheduledCount = Number(summary?.kalibrasi_tanpa_jadwal_count || 0);
     const mutasiPendingCount = Number(summary?.mutasi_pending_count || 0);
     const pjmPendingCount = Number(summary?.peminjaman_pending_count || 0);
     const pjmTerlambatCount = Number(summary?.peminjaman_terlambat_count || 0);
@@ -92,51 +86,6 @@ export default function AsetDashboard() {
                     )}
                 </div>
             </div>
-
-            {(menungguVerifCount > 0 || ditolakCount > 0) && (
-                <div className="aset-verif-banner">
-                    <div className="aset-verif-banner-text">
-                        <strong>Antrean Verifikasi Pendaftaran Unit:</strong>{' '}
-                        {menungguVerifCount > 0 && (
-                            <span>{menungguVerifCount} pengajuan menunggu verifikasi</span>
-                        )}
-                        {menungguVerifCount > 0 && ditolakCount > 0 && <span> &bull; </span>}
-                        {ditolakCount > 0 && (
-                            <span>{ditolakCount} pengajuan perlu perbaikan data</span>
-                        )}
-                        <span className="aset-verif-banner-note">
-                            {' '}(tidak dihitung pada statistik resmi &amp; KIR sebelum diverifikasi)
-                        </span>
-                    </div>
-                    <button
-                        type="button"
-                        className="aset-btn-stripe secondary"
-                        onClick={() => navigate(`/aset/daftar?status_verifikasi=${menungguVerifCount > 0 ? 'menunggu_verifikasi' : 'ditolak'}`)}
-                    >
-                        {canVerifyAset ? 'Tinjau Antrean Verifikasi' : 'Lihat Pengajuan Unit'}
-                    </button>
-                </div>
-            )}
-
-            {(pmOverdueCount > 0 || pmDueSoonCount > 0 || kalibrasiUnscheduledCount > 0) && (
-                <div className="aset-verif-banner">
-                    <div className="aset-verif-banner-text">
-                        <strong>Pengingat Preventif &amp; Kalibrasi Berkala:</strong>{' '}
-                        {pmOverdueCount > 0 && <span>{pmOverdueCount} jadwal terlambat</span>}
-                        {pmOverdueCount > 0 && pmDueSoonCount > 0 && <span> &bull; </span>}
-                        {pmDueSoonCount > 0 && <span>{pmDueSoonCount} jatuh tempo ≤ 30 hari</span>}
-                        {(pmOverdueCount > 0 || pmDueSoonCount > 0) && kalibrasiUnscheduledCount > 0 && <span> &bull; </span>}
-                        {kalibrasiUnscheduledCount > 0 && <span>{kalibrasiUnscheduledCount} aset wajib kalibrasi belum terjadwal</span>}
-                    </div>
-                    <button
-                        type="button"
-                        className="aset-btn-stripe secondary"
-                        onClick={() => navigate(pmOverdueCount > 0 ? '/aset/pemeliharaan?jatuh_tempo=terlambat' : '/aset/pemeliharaan')}
-                    >
-                        Buka Jadwal Preventif &amp; Kalibrasi
-                    </button>
-                </div>
-            )}
 
             {(mutasiPendingCount > 0 || pjmPendingCount > 0 || pjmTerlambatCount > 0) && (
                 <div className="aset-verif-banner">
