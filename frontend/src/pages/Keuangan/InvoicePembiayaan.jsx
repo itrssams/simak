@@ -622,7 +622,12 @@ export default function InvoicePembiayaan() {
             });
 
             if (!editingInvoice) {
-                delete payload.nomor_faktur;
+                const customNomor = String(form.nomor_faktur || '').trim().toUpperCase();
+                if (customNomor) {
+                    payload.nomor_faktur = customNomor;
+                } else {
+                    delete payload.nomor_faktur;
+                }
             }
 
             if (editingInvoice) {
@@ -1295,8 +1300,10 @@ export default function InvoicePembiayaan() {
                                     <label>No Invoice
                                         <input
                                             className="inv-input"
-                                            value={editingInvoice ? form.nomor_faktur : 'Otomatis saat disimpan'}
-                                            readOnly
+                                            value={form.nomor_faktur}
+                                            onChange={(e) => setForm({ ...form, nomor_faktur: e.target.value })}
+                                            placeholder="Otomatis (isi cth: 260511-A jika revisi/susulan)"
+                                            readOnly={Boolean(editingInvoice)}
                                         />
                                     </label>
                                     <label className="inv-date-compact">

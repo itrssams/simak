@@ -67,6 +67,15 @@ const COST_FIELDS = [
 ];
 
 const today = () => new Date().toISOString().slice(0, 10);
+const createEmptyInvoiceForm = () => ({
+    tanggal: today(),
+    nomor_faktur: '',
+    jenis: '',
+    periode: '',
+    id_pembiayaan: '',
+    is_cob: false,
+    tanggungan_bpjs: '',
+});
 const money = (value) => `Rp\u00a0${Number(value || 0).toLocaleString('id-ID', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 const dateLabel = (value) => value ? new Date(value).toLocaleDateString('id-ID', { day: '2-digit', month: 'short', year: 'numeric' }) : '-';
 const getError = (err, fallback) => err?.response?.data?.error || err?.response?.data?.detail || fallback;
@@ -90,7 +99,7 @@ export default function DaftarKunjunganInvoice() {
     const [invoiceResults, setInvoiceResults] = useState([]);
     const [invoiceSearching, setInvoiceSearching] = useState(false);
     const [appendTarget, setAppendTarget] = useState(null);
-    const [invoiceForm, setInvoiceForm] = useState({ tanggal: today(), jenis: '', periode: '', id_pembiayaan: '' });
+    const [invoiceForm, setInvoiceForm] = useState(createEmptyInvoiceForm);
     const [newPembiayaanOpen, setNewPembiayaanOpen] = useState(false);
     const [newPembiayaan, setNewPembiayaan] = useState({ nama: '', alamat: '' });
     const [total, setTotal] = useState(0);
@@ -283,12 +292,9 @@ export default function DaftarKunjunganInvoice() {
             return name.includes('COB') || name.includes('BPJS');
         });
         setInvoiceForm({
-            tanggal: today(),
-            jenis: '',
-            periode: '',
+            ...createEmptyInvoiceForm(),
             id_pembiayaan: uniquePembiayaan.length === 1 ? uniquePembiayaan[0] : '',
             is_cob: isCobDetected,
-            tanggungan_bpjs: '',
         });
         setNewPembiayaanOpen(false);
         setNewPembiayaan({ nama: '', alamat: '' });
@@ -298,7 +304,7 @@ export default function DaftarKunjunganInvoice() {
     const closeInvoiceDialog = () => {
         if (creating) return;
         setInvoiceDialogOpen(false);
-        setInvoiceForm({ tanggal: today(), jenis: '', periode: '', id_pembiayaan: '', is_cob: false, tanggungan_bpjs: '' });
+        setInvoiceForm(createEmptyInvoiceForm());
         setNewPembiayaanOpen(false);
         setNewPembiayaan({ nama: '', alamat: '' });
     };
@@ -412,8 +418,10 @@ export default function DaftarKunjunganInvoice() {
                 setInvoiceForm((prev) => ({ ...prev, id_pembiayaan: String(createdPembiayaan.id_pembiayaan) }));
             }
 
+            const customNomor = String(invoiceForm.nomor_faktur || '').trim().toUpperCase();
             const res = await api.post('/keuangan/kunjungan-invoice/', {
                 nomor_kunjungan: selectedNos,
+                ...(customNomor ? { nomor_faktur: customNomor } : {}),
                 tanggal: invoiceForm.tanggal,
                 id_pembiayaan: String(invoicePembiayaan?.id_pembiayaan || invoiceForm.id_pembiayaan),
                 jenis: invoiceForm.jenis.trim(),
@@ -425,7 +433,7 @@ export default function DaftarKunjunganInvoice() {
 
             toast.success(`Invoice ${res.data.nomor_faktur} berhasil dibuat.`);
             setInvoiceDialogOpen(false);
-            setInvoiceForm({ jenis: '', periode: '', id_pembiayaan: '' });
+            setInvoiceForm(createEmptyInvoiceForm());
             setNewPembiayaanOpen(false);
             setNewPembiayaan({ nama: '', alamat: '' });
             setSelectedNos([]);
@@ -736,6 +744,17 @@ export default function DaftarKunjunganInvoice() {
                                         </div>
                                     )}
                                 </div>
+                                <label className="dki-field span-2">
+                                    <span>No. Invoice (Opsional)</span>
+                                    <input
+                                        value={invoiceForm.nomor_faktur || ''}
+                                        onChange={(e) => setInvoiceForm((prev) => ({ ...prev, nomor_faktur: e.target.value }))}
+                                        placeholder="Kosongkan untuk nomor otomatis (misal: 260511-A untuk susulan/revisi)"
+                                    />
+                                    <small className="dki-field-help">
+                                        Kosongkan agar nomor urut otomatis. Isi manual hanya untuk invoice susulan/revisi seperti 260511-A.
+                                    </small>
+                                </label>
                                 <label className="dki-field">
                                     <span>Tanggal Invoice</span>
                                     <DateField

@@ -325,6 +325,19 @@ class AlokasiDanaSerializer(serializers.ModelSerializer):
         ]
         return legacy_pemakaian + wallet_pemakaian
 
+    def validate_nomor_faktur(self, value):
+        cleaned = str(value or '').strip().upper()
+        if not cleaned:
+            return self.instance.nomor_faktur if self.instance else ''
+        if any(ch.isspace() for ch in cleaned):
+            raise serializers.ValidationError('Nomor invoice tidak boleh mengandung spasi.')
+        qs = Faktur.objects.filter(nomor_faktur__iexact=cleaned)
+        if self.instance:
+            qs = qs.exclude(pk=self.instance.pk)
+        if qs.exists():
+            raise serializers.ValidationError(f'Nomor invoice "{cleaned}" sudah terdaftar.')
+        return cleaned
+
     def validate(self, attrs):
         instance = getattr(self, 'instance', None)
         if instance and instance.digunakan > 0:
@@ -412,7 +425,8 @@ class FakturSerializer(serializers.ModelSerializer):
     def get_total_piutang(self, obj):
         if hasattr(obj, '_get_effective_total_tagihan'):
             return obj._get_effective_total_tagihan()
-        if obj.nomor_faktur:
+        invoice_key = obj.kunjung_invoice_key if hasattr(obj, 'kunjung_invoice_key') else (getattr(obj, 'verif_no_invoice', '') or obj.nomor_faktur)
+        if invoice_key:
             try:
                 with get_rssams_cursor() as cursor:
                     cursor.execute(
@@ -437,7 +451,7 @@ class FakturSerializer(serializers.ModelSerializer):
                         INNER JOIN rssams.verif_kunjung c ON a.no = c.no
                         WHERE c.no_invoice = %s
                         """,
-                        [obj.nomor_faktur]
+                        [invoice_key]
                     )
                     total_piutang, total_rows = cursor.fetchone()
                 if total_rows:
@@ -475,7 +489,8 @@ class FakturSerializer(serializers.ModelSerializer):
 
     def get_pasien_invoice(self, obj):
         view = self.context.get('view')
-        if getattr(view, 'action', None) == 'list' or not obj.nomor_faktur:
+        invoice_key = obj.kunjung_invoice_key if hasattr(obj, 'kunjung_invoice_key') else (getattr(obj, 'verif_no_invoice', '') or obj.nomor_faktur)
+        if getattr(view, 'action', None) == 'list' or not invoice_key:
             return []
         try:
             with get_rssams_cursor() as cursor:
@@ -495,10 +510,11 @@ class FakturSerializer(serializers.ModelSerializer):
                     WHERE e.no_invoice = %s
                     ORDER BY a.tgl_masuk DESC, a.no DESC
                     """,
-                    [obj.nomor_faktur]
+                    [invoice_key]
                 )
                 rows = _dict_fetchall(cursor)
                 for row in rows:
+                    row['no_invoice'] = obj.nomor_faktur
                     row['jenis_label'] = _detect_type_from_j_lay(row.get('j_lay'))
                     row['status_done'] = bool(row.get('cek'))
                     row['status_invoice'] = 'sudah' if row.get('no_invoice') else 'belum'
@@ -545,6 +561,19 @@ class FakturInputSerializer(serializers.ModelSerializer):
             'nomor_faktur': {'required': False, 'allow_blank': True},
             'jatuh_tempo': {'required': False},
         }
+
+    def validate_nomor_faktur(self, value):
+        cleaned = str(value or '').strip().upper()
+        if not cleaned:
+            return self.instance.nomor_faktur if self.instance else ''
+        if any(ch.isspace() for ch in cleaned):
+            raise serializers.ValidationError('Nomor invoice tidak boleh mengandung spasi.')
+        qs = Faktur.objects.filter(nomor_faktur__iexact=cleaned)
+        if self.instance:
+            qs = qs.exclude(pk=self.instance.pk)
+        if qs.exists():
+            raise serializers.ValidationError(f'Nomor invoice "{cleaned}" sudah terdaftar.')
+        return cleaned
 
     def validate(self, attrs):
         tgl_kirim = attrs.get('tgl_kirim')
@@ -661,6 +690,19 @@ class PembayaranUtangInputSerializer(serializers.ModelSerializer):
             'potongan_deposit': {'required': False},
             'jumlah_kas_keluar': {'required': False},
         }
+
+    def validate_nomor_faktur(self, value):
+        cleaned = str(value or '').strip().upper()
+        if not cleaned:
+            return self.instance.nomor_faktur if self.instance else ''
+        if any(ch.isspace() for ch in cleaned):
+            raise serializers.ValidationError('Nomor invoice tidak boleh mengandung spasi.')
+        qs = Faktur.objects.filter(nomor_faktur__iexact=cleaned)
+        if self.instance:
+            qs = qs.exclude(pk=self.instance.pk)
+        if qs.exists():
+            raise serializers.ValidationError(f'Nomor invoice "{cleaned}" sudah terdaftar.')
+        return cleaned
 
     def validate(self, attrs):
         if attrs.get('jumlah_bayar', 0) <= 0:

@@ -61,6 +61,7 @@ from .models import (
     Akun, Transaksi, Jurnal, JurnalItem,
     Pelanggan, Pemasok,
     Faktur, FakturItem, PembayaranFaktur, AlokasiDana, AlokasiDanaPemakaian,
+    ensure_faktur_verif_no_invoice,
     IndukPembiayaan, PembiayaanIndukMapping,
     UtangSupplier, PembayaranUtang, DepositVendor,
     Tagihan, TagihanItem, PembayaranTagihan,
@@ -198,22 +199,19 @@ def user_display_name(user):
     return user.get_full_name() or user.username
 
 def generate_nomor_faktur(tanggal):
-    from django.db import connection
-
     prefix = f"{tanggal:%y}"
     max_urut = 0
 
-    # Cek invoice Django
-    last_faktur = (
+    # Cek invoice Django (ambil angka 4 digit setelah YY agar suffix -A/-B tidak mengacaukan urutan)
+    faktur_nos = (
         Faktur.objects
         .filter(nomor_faktur__startswith=prefix)
-        .order_by('-nomor_faktur')
         .values_list('nomor_faktur', flat=True)
-        .first()
     )
-
-    if last_faktur and str(last_faktur)[2:6].isdigit():
-        max_urut = max(max_urut, int(str(last_faktur)[2:6]))
+    for no in faktur_nos:
+        s = str(no or '').strip()
+        if len(s) >= 6 and s[2:6].isdigit():
+            max_urut = max(max_urut, int(s[2:6]))
 
     # Cek invoice lama SIMRS
     try:
@@ -234,11 +232,74 @@ def generate_nomor_faktur(tanggal):
     next_number = max_urut + 1
     nomor = f"{prefix}{next_number:04d}"
 
-    while Faktur.objects.filter(nomor_faktur=nomor).exists():
+    while Faktur.objects.filter(Q(nomor_faktur=nomor) | Q(verif_no_invoice=nomor)).exists():
         next_number += 1
         nomor = f"{prefix}{next_number:04d}"
 
     return nomor
+
+
+def _normalize_custom_nomor_faktur(raw_value):
+    """Validasi dan normalisasi nomor invoice manual/revisi (mis. '260511-A')."""
+    cleaned = str(raw_value or '').strip().upper()
+    if not cleaned:
+        return ''
+    if len(cleaned) > 50:
+        raise ValidationError({'error': 'Nomor invoice maksimal 50 karakter.', 'nomor_faktur': 'Nomor invoice maksimal 50 karakter.'})
+    if any(ch.isspace() for ch in cleaned):
+        raise ValidationError({'error': 'Nomor invoice tidak boleh mengandung spasi.', 'nomor_faktur': 'Nomor invoice tidak boleh mengandung spasi.'})
+    if Faktur.objects.filter(nomor_faktur__iexact=cleaned).exists():
+        msg = f'Nomor invoice "{cleaned}" sudah terdaftar.'
+        raise ValidationError({'error': msg, 'nomor_faktur': msg})
+    return cleaned
+
+
+def _map_verif_no_invoice_display(rows):
+    """Terjemahkan kunci 6-karakter verif_kunjung.no_invoice ke nomor_faktur asli untuk tampilan."""
+    keys = {str(r.get('no_invoice') or '').strip() for r in rows if r.get('no_invoice')}
+    if not keys:
+        return
+    key_map = dict(
+        Faktur.objects.filter(verif_no_invoice__in=keys)
+        .values_list('verif_no_invoice', 'nomor_faktur')
+    )
+    if not key_map:
+        return
+    for r in rows:
+        raw = str(r.get('no_invoice') or '').strip()
+        if raw in key_map:
+            r['no_invoice'] = key_map[raw]
+
+
+def _fetch_kunjung_summary_map(fakturs):
+    """Ambil total dp3 dan jmlbyr dari rssams.verif_kunjung berdasarkan kunci verif invoice."""
+    verif_keys = list(dict.fromkeys(
+        f.kunjung_invoice_key for f in fakturs if getattr(f, 'kunjung_invoice_key', '')
+    ))
+    kunjung_map = {}
+    if not verif_keys:
+        return kunjung_map
+    try:
+        with get_rssams_cursor() as cursor:
+            placeholders = ','.join(['%s'] * len(verif_keys))
+            cursor.execute(f"""
+                SELECT
+                    c.no_invoice,
+                    COALESCE(SUM(COALESCE(a.dp3, 0)), 0) AS total_dp3,
+                    COALESCE(SUM(COALESCE(a.jmlbyr, 0)), 0) AS total_jmlbyr
+                FROM rssams.kunjung a
+                INNER JOIN rssams.verif_kunjung c ON a.no = c.no
+                WHERE c.no_invoice IN ({placeholders})
+                GROUP BY c.no_invoice
+            """, verif_keys)
+            for r_row in cursor.fetchall():
+                kunjung_map[str(r_row[0])] = {
+                    'dp3': Decimal(str(r_row[1] or 0)),
+                    'jmlbyr': Decimal(str(r_row[2] or 0)),
+                }
+    except Exception:
+        pass
+    return kunjung_map
 
 class IsManajerOrAbovePermission(BasePermission):
     def has_permission(self, request, view):
@@ -837,6 +898,7 @@ class KunjunganInvoiceView(APIView):
                     if not rows:
                         return Response({'error': 'Kunjungan tidak ditemukan.'}, status=status.HTTP_404_NOT_FOUND)
                     row = rows[0]
+                    _map_verif_no_invoice_display([row])
                     st, lbl = _evaluate_kunjungan_status(row)
                     row['status_done'] = bool(row.get('cek'))
                     row['status_invoice'] = st
@@ -885,6 +947,7 @@ class KunjunganInvoiceView(APIView):
                     LIMIT %s OFFSET %s
                 """, [*values, page_size, offset])
                 rows = _dict_fetchall(cursor)
+            _map_verif_no_invoice_display(rows)
             for row in rows:
                 row['jenis'] = kunjungan_type
                 row['jenis_label'] = (
@@ -949,7 +1012,7 @@ class KunjunganInvoiceView(APIView):
                             return Response({'error': f"Kunjungan belum memiliki biaya: {', '.join(no_charge)}"}, status=status.HTTP_400_BAD_REQUEST)
                         cursor.execute(
                             f"UPDATE rssams.verif_kunjung SET no_invoice=%s WHERE no IN ({placeholders})",
-                            [faktur.nomor_faktur, *nomor_kunjungan],
+                            [faktur.kunjung_invoice_key, *nomor_kunjungan],
                         )
                     self._refresh_faktur_totals(faktur)
                 return Response(FakturSerializer(faktur).data, status=status.HTTP_200_OK)
@@ -999,7 +1062,11 @@ class KunjunganInvoiceView(APIView):
                 str(row.get('nama_pembiayaan') or row.get('id_pembiayaan') or 'Tanpa Pembiayaan')
                 for row in rows
             })
-            nomor_faktur = generate_nomor_faktur(tanggal)
+            try:
+                custom_nomor = _normalize_custom_nomor_faktur(request.data.get('nomor_faktur'))
+            except ValidationError as exc:
+                return Response(exc.detail, status=status.HTTP_400_BAD_REQUEST)
+            nomor_faktur = custom_nomor or generate_nomor_faktur(tanggal)
             jenis = request.data.get('jenis') or 'Kunjungan Pasien'
             periode = request.data.get('periode') or tanggal.strftime('%B %Y')
             beban = request.data.get('beban') or nama_pembiayaan or 'PEMBIAYAAN'
@@ -1039,9 +1106,10 @@ class KunjunganInvoiceView(APIView):
                     **totals,
                 )
                 with get_rssams_cursor() as cursor:
+                    verif_key = ensure_faktur_verif_no_invoice(faktur)
                     cursor.execute(
                         f"UPDATE rssams.verif_kunjung SET no_invoice=%s WHERE no IN ({placeholders})",
-                        [faktur.nomor_faktur, *nomor_kunjungan],
+                        [verif_key, *nomor_kunjungan],
                     )
             return Response(FakturSerializer(faktur).data, status=status.HTTP_201_CREATED)
         except Exception as e:
@@ -1073,15 +1141,15 @@ class KunjunganInvoiceView(APIView):
                     row = cursor.fetchone()
                     if not row:
                         return Response({'error': 'Kunjungan tidak ditemukan.'}, status=status.HTTP_404_NOT_FOUND)
-                    if str(row[0] or '') != faktur.nomor_faktur:
+                    if str(row[0] or '') != faktur.kunjung_invoice_key:
                         return Response({'error': 'Kunjungan tidak terdaftar pada invoice ini.'}, status=status.HTTP_400_BAD_REQUEST)
                     cursor.execute(
                         "UPDATE rssams.verif_kunjung SET no_invoice='' WHERE no=%s AND no_invoice=%s",
-                        [no_kunjungan, faktur.nomor_faktur],
+                        [no_kunjungan, faktur.kunjung_invoice_key],
                     )
                     cursor.execute(
                         "SELECT COUNT(*) FROM rssams.verif_kunjung WHERE no_invoice=%s",
-                        [faktur.nomor_faktur],
+                        [faktur.kunjung_invoice_key],
                     )
                     remaining = cursor.fetchone()[0]
                 if remaining:
@@ -1697,12 +1765,15 @@ class FakturViewSet(OptionalPaginationMixin, viewsets.ModelViewSet):
 
     def perform_create(self, serializer):
         tanggal = serializer.validated_data.get('tanggal') or timezone.localdate()
+        custom_nomor = _normalize_custom_nomor_faktur(serializer.validated_data.get('nomor_faktur'))
+        nomor_faktur = custom_nomor or generate_nomor_faktur(tanggal)
 
         with transaction.atomic():
             faktur = serializer.save(
                 created_by=self.request.user,
-                nomor_faktur=generate_nomor_faktur(tanggal)
+                nomor_faktur=nomor_faktur
             )
+            ensure_faktur_verif_no_invoice(faktur)
             total_real = (
                 faktur.adm + faktur.jasa + faktur.farmasi + faktur.tindakan +
                 faktur.fisio + faktur.lab + faktur.rad + faktur.kamar +
@@ -2057,7 +2128,7 @@ class FakturViewSet(OptionalPaginationMixin, viewsets.ModelViewSet):
                 with get_rssams_cursor() as cursor:
                     cursor.execute(
                         "UPDATE rssams.verif_kunjung SET no_invoice='' WHERE no_invoice=%s",
-                        [faktur.nomor_faktur],
+                        [faktur.kunjung_invoice_key],
                     )
             except Exception:
                 pass
@@ -2104,7 +2175,7 @@ class FakturViewSet(OptionalPaginationMixin, viewsets.ModelViewSet):
                 with get_rssams_cursor() as cursor:
                     cursor.execute(
                         "UPDATE rssams.verif_kunjung SET no_invoice='' WHERE no_invoice=%s",
-                        [faktur.nomor_faktur],
+                        [faktur.kunjung_invoice_key],
                     )
             except Exception:
                 pass
@@ -2231,7 +2302,7 @@ def get_invoice_farmasi_ppn_totals(faktur):
                 FROM rssams.verif_kunjung
                 WHERE no_invoice = %s
                 """,
-                [faktur.nomor_faktur]
+                [faktur.kunjung_invoice_key]
             )
             kunjungan_rows = cursor.fetchall()
 
@@ -2305,7 +2376,7 @@ def get_invoice_kunjungan_rows(faktur):
                 WHERE c.no_invoice = %s
                 ORDER BY a.no
                 """,
-                [faktur.nomor_faktur]
+                [faktur.kunjung_invoice_key]
             )
             columns = [col[0] for col in cursor.description]
             return [dict(zip(columns, row)) for row in cursor.fetchall()]
@@ -4086,29 +4157,7 @@ def faktur_rekap_print_view(request):
     ]
     
     # Query dp3 & jmlbyr per no_invoice
-    nomor_fakturs = [f.nomor_faktur for f in fakturs if f.nomor_faktur]
-    kunjung_map = {}
-    if nomor_fakturs:
-        try:
-            with get_rssams_cursor() as cursor:
-                placeholders = ','.join(['%s'] * len(nomor_fakturs))
-                cursor.execute(f"""
-                    SELECT 
-                        c.no_invoice,
-                        COALESCE(SUM(COALESCE(a.dp3, 0)), 0) AS total_dp3,
-                        COALESCE(SUM(COALESCE(a.jmlbyr, 0)), 0) AS total_jmlbyr
-                    FROM rssams.kunjung a
-                    INNER JOIN rssams.verif_kunjung c ON a.no = c.no
-                    WHERE c.no_invoice IN ({placeholders})
-                    GROUP BY c.no_invoice
-                """, nomor_fakturs)
-                for r_row in cursor.fetchall():
-                    kunjung_map[str(r_row[0])] = {
-                        'dp3': Decimal(str(r_row[1] or 0)),
-                        'jmlbyr': Decimal(str(r_row[2] or 0)),
-                    }
-        except Exception:
-            pass
+    kunjung_map = _fetch_kunjung_summary_map(fakturs)
 
     total_pendapatan = Decimal('0.00')
     total_dp3 = Decimal('0.00')
@@ -4133,7 +4182,7 @@ def faktur_rekap_print_view(request):
             Decimal(f.alat or 0)
         )
 
-        k_info = kunjung_map.get(str(f.nomor_faktur or ''), {'dp3': Decimal('0'), 'jmlbyr': Decimal('0')})
+        k_info = kunjung_map.get(f.kunjung_invoice_key, {'dp3': Decimal('0'), 'jmlbyr': Decimal('0')})
         dp3_val = k_info['dp3']
         dibayar_pasien_val = k_info['jmlbyr']
 
@@ -4243,29 +4292,7 @@ def faktur_rekap_excel_view(request):
     )
 
     # Query dp3 & jmlbyr per no_invoice
-    nomor_fakturs = [f.nomor_faktur for f in fakturs if f.nomor_faktur]
-    kunjung_map = {}
-    if nomor_fakturs:
-        try:
-            with get_rssams_cursor() as cursor:
-                placeholders = ','.join(['%s'] * len(nomor_fakturs))
-                cursor.execute(f"""
-                    SELECT 
-                        c.no_invoice,
-                        COALESCE(SUM(COALESCE(a.dp3, 0)), 0) AS total_dp3,
-                        COALESCE(SUM(COALESCE(a.jmlbyr, 0)), 0) AS total_jmlbyr
-                    FROM rssams.kunjung a
-                    INNER JOIN rssams.verif_kunjung c ON a.no = c.no
-                    WHERE c.no_invoice IN ({placeholders})
-                    GROUP BY c.no_invoice
-                """, nomor_fakturs)
-                for r_row in cursor.fetchall():
-                    kunjung_map[str(r_row[0])] = {
-                        'dp3': Decimal(str(r_row[1] or 0)),
-                        'jmlbyr': Decimal(str(r_row[2] or 0)),
-                    }
-        except Exception:
-            pass
+    kunjung_map = _fetch_kunjung_summary_map(fakturs)
 
     wb = Workbook()
     ws = wb.active
@@ -4397,7 +4424,7 @@ def faktur_rekap_excel_view(request):
             Decimal(f.alat or 0)
         )
 
-        k_info = kunjung_map.get(str(f.nomor_faktur or ''), {'dp3': Decimal('0'), 'jmlbyr': Decimal('0')})
+        k_info = kunjung_map.get(f.kunjung_invoice_key, {'dp3': Decimal('0'), 'jmlbyr': Decimal('0')})
         dp3_val = k_info['dp3']
         dibayar_pasien_val = k_info['jmlbyr']
 

@@ -600,6 +600,13 @@ class Faktur(models.Model):
     ]
 
     nomor_faktur    = models.CharField(max_length=50, unique=True)
+    verif_no_invoice = models.CharField(
+        max_length=6,
+        blank=True,
+        default='',
+        db_index=True,
+        help_text='Kunci 6-karakter untuk rssams.verif_kunjung.no_invoice jika nomor_faktur > 6 karakter',
+    )
     tanggal         = models.DateField()
     jatuh_tempo     = models.DateField()
     pelanggan       = models.ForeignKey(Pelanggan, on_delete=models.PROTECT, related_name='faktur', null=True, blank=True)
@@ -663,8 +670,13 @@ class Faktur(models.Model):
             return f"{self.nomor_faktur} - {self.pelanggan.nama}"
         return f"{self.nomor_faktur} - {self.nama_pembiayaan}"
 
+    @property
+    def kunjung_invoice_key(self):
+        return (self.verif_no_invoice or self.nomor_faktur or '').strip()
+
     def _get_effective_total_tagihan(self):
-        if self.nomor_faktur:
+        invoice_key = self.kunjung_invoice_key
+        if invoice_key:
             try:
                 with get_rssams_cursor() as cursor:
                     cursor.execute(
@@ -689,7 +701,7 @@ class Faktur(models.Model):
                         INNER JOIN rssams.verif_kunjung c ON a.no = c.no
                         WHERE c.no_invoice = %s
                         """,
-                        [self.nomor_faktur],
+                        [invoice_key],
                     )
                     total_piutang, total_rows = cursor.fetchone()
                 if total_rows:
@@ -744,6 +756,63 @@ class Faktur(models.Model):
     def sisa_tagihan(self):
         effective_total = self._get_effective_total_tagihan()
         return effective_total - self._get_verified_total_dibayar()
+
+
+_VERIF_KEY_BASE36 = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ'
+
+
+def _encode_verif_invoice_key(num):
+    num = int(num)
+    if num <= 99999:
+        return f"S{num:05d}"
+    chars = []
+    while num:
+        num, rem = divmod(num, 36)
+        chars.append(_VERIF_KEY_BASE36[rem])
+    encoded = ''.join(reversed(chars))[-5:].rjust(5, '0')
+    return f"S{encoded}"
+
+
+def ensure_faktur_verif_no_invoice(faktur):
+    """
+    rssams.verif_kunjung.no_invoice bertipe char(6). Jika nomor_faktur > 6 karakter
+    (misal '260511-A'), hasilkan kunci unik 6 karakter ('S08002') di verif_no_invoice
+    agar penautan kunjungan aman tanpa mengubah skema DB legacy.
+    """
+    nomor = str(faktur.nomor_faktur or '').strip()
+    if len(nomor) <= 6:
+        return nomor
+    if faktur.verif_no_invoice:
+        return faktur.verif_no_invoice
+    if not faktur.pk:
+        raise ValueError('Faktur harus tersimpan sebelum membuat verif_no_invoice.')
+
+    seed = int(faktur.pk)
+    while True:
+        candidate = _encode_verif_invoice_key(seed)
+        exists_in_faktur = Faktur.objects.filter(
+            models.Q(nomor_faktur=candidate) | models.Q(verif_no_invoice=candidate)
+        ).exclude(pk=faktur.pk).exists()
+        if exists_in_faktur:
+            seed += 1
+            continue
+        exists_in_legacy = False
+        try:
+            with get_rssams_cursor() as cursor:
+                cursor.execute(
+                    "SELECT 1 FROM rssams.verif_kunjung WHERE no_invoice=%s LIMIT 1",
+                    [candidate],
+                )
+                exists_in_legacy = bool(cursor.fetchone())
+        except Exception:
+            exists_in_legacy = False
+        if not exists_in_legacy:
+            break
+        seed += 1
+
+    Faktur.objects.filter(pk=faktur.pk).update(verif_no_invoice=candidate)
+    faktur.verif_no_invoice = candidate
+    return candidate
 
 class FakturItem(models.Model):
     faktur       = models.ForeignKey(Faktur, on_delete=models.CASCADE, related_name='items')
